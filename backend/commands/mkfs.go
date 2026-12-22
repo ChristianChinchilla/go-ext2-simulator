@@ -98,6 +98,10 @@ func ExecuteMkfs(id string, formatType string) {
 
 	//calcular el numero de estructuras segun la formula ext2
 	n := calculateEXT2Structures(partition.Part_s)
+	if n <= 0 {
+		fmt.Printf("Error: La particion '%s' (%d bytes) es demasiado pequena para formatear en EXT2.\n", mounted.Name, partition.Part_s)
+		return
+	}
 
 	fmt.Printf("Calculando estructuras EXT2 para partición de %d bytes...\n", partition.Part_s)
 	fmt.Printf("   - Número de inodos: %d\n", n)
@@ -112,8 +116,8 @@ func ExecuteMkfs(id string, formatType string) {
 		return
 	}
 
-	//crear archivo users.txt en la raiz
-	if err := createUsersFile(file, &superblock); err != nil {
+	//crear archivo users.txt en la raiz y sincronizar superbloque en disco
+	if err := createUsersFile(file, partition.Part_start, &superblock); err != nil {
 		fmt.Printf("Error al crear archivo users.txt: %v\n", err)
 		return
 	}
@@ -127,7 +131,7 @@ func ExecuteMkfs(id string, formatType string) {
 }
 
 // crear archivo users.txt en la raiz
-func createUsersFile(file *os.File, superblock *structs.SuperBloque) error {
+func createUsersFile(file *os.File, partitionStart int64, superblock *structs.SuperBloque) error {
 	//contenido inicial del archivo users.txt
 	usersContent := "1,G,root\n1,U,root,root,123\n"
 	inodeIndex := int64(1)
@@ -158,25 +162,20 @@ func createUsersFile(file *os.File, superblock *structs.SuperBloque) error {
 	blockPosition := superblock.S_block_start + (1 * superblock.S_block_s)
 
 	//escribir el inodo
-	file.Seek(inodePosition, 0)
+	if _, err := file.Seek(inodePosition, 0); err != nil {
+		return fmt.Errorf("error posicionando inodo users.txt: %v", err)
+	}
 	if err := binary.Write(file, binary.LittleEndian, &fileInode); err != nil {
 		return fmt.Errorf("error escribiendo inodo users.txt: %v", err)
 	}
 
-	//crear bloque de archivo con el contenido
-	fileBlock := structs.BloqueArchivo{}
-
-	//limpiar todo el bloque
-	for i := range fileBlock.BContent {
-		fileBlock.BContent[i] = 0
+	//escribir el bloque completo del tamano S_block_s (rellenando con ceros)
+	blockSlot := make([]byte, superblock.S_block_s)
+	copy(blockSlot, []byte(usersContent))
+	if _, err := file.Seek(blockPosition, 0); err != nil {
+		return fmt.Errorf("error posicionando bloque users.txt: %v", err)
 	}
-
-	//copiar el contenido
-	copy(fileBlock.BContent[:], []byte(usersContent))
-
-	//escribir el bloque
-	file.Seek(blockPosition, 0)
-	if err := binary.Write(file, binary.LittleEndian, &fileBlock); err != nil {
+	if _, err := file.Write(blockSlot); err != nil {
 		return fmt.Errorf("error escribiendo bloque users.txt: %v", err)
 	}
 
@@ -190,11 +189,10 @@ func createUsersFile(file *os.File, superblock *structs.SuperBloque) error {
 		return fmt.Errorf("error actualizando bitmaps: %v", err)
 	}
 
-	//actualizar contadores del superbloque
-	superblock.S_free_inodes_count--
-	superblock.S_free_blocks_count--
-	superblock.S_first_ino = 2
-	superblock.S_first_blo = 2
+	//sincronizar y persistir contadores del superbloque desde bitmaps
+	if err := syncSuperblockWithBitmaps(file, partitionStart, superblock); err != nil {
+		return fmt.Errorf("error sincronizando superbloque: %v", err)
+	}
 
 	return nil
 }
@@ -263,10 +261,14 @@ func calculateEXT2Structures(partitionSize int64) int64 {
 	numerator := float64(partitionSize - superblockSize)
 	denominator := float64(1 + 3 + inodeSize + 3*blockSize)
 
-	n := math.Floor(numerator / denominator)
+	if numerator <= 0 {
+		return 0
+	}
 
-	if n <= 0 {
-		n = 1
+	n := math.Floor(numerator / denominator)
+	if n < 2 {
+		// se requieren al menos 2 inodos (raiz y users.txt)
+		return 0
 	}
 
 	return int64(n)
@@ -299,16 +301,16 @@ func createSuperblock(inodeCount int64, _ int64, partitionStart int64) structs.S
 		S_file_system_type:  2,
 		S_inodes_count:      inodeCount,
 		S_blocks_count:      blockCount,
-		S_free_blocks_count: blockCount - 2,
-		S_free_inodes_count: inodeCount - 2,
+		S_free_blocks_count: blockCount - 1,
+		S_free_inodes_count: inodeCount - 1,
 		S_mtime:             now,
 		S_umtime:            now,
 		S_mnt_count:         1,
 		S_magic:             0xEF53,
 		S_inode_s:           int64(binary.Size(structs.Inodos{})),
 		S_block_s:           blockRealSize,
-		S_first_ino:         2,
-		S_first_blo:         2,
+		S_first_ino:         1,
+		S_first_blo:         1,
 		S_bm_inode_start:    bitmapInodesStart,
 		S_bm_block_start:    bitmapBlocksStart,
 		S_inode_start:       inodesStart,
@@ -318,7 +320,16 @@ func createSuperblock(inodeCount int64, _ int64, partitionStart int64) structs.S
 
 // escribir todas las estructuras ext2
 func writeEXT2Structures(file *os.File, partition *structs.Partition, superblock structs.SuperBloque, n int64) error {
-	file.Seek(partition.Part_start, 0)
+	// verificar que el layout completo de estructuras cabe dentro de la particion
+	expectedBlocksEnd := superblock.S_block_start + (n * 3 * superblock.S_block_s)
+	partitionEnd := partition.Part_start + partition.Part_s
+	if expectedBlocksEnd > partitionEnd {
+		return fmt.Errorf("las estructuras EXT2 exceden el limite de la particion (%d > %d)", expectedBlocksEnd, partitionEnd)
+	}
+
+	if _, err := file.Seek(partition.Part_start, 0); err != nil {
+		return fmt.Errorf("error posicionando inicio de particion: %v", err)
+	}
 
 	//escribir superbloque
 	if err := binary.Write(file, binary.LittleEndian, &superblock); err != nil {
@@ -356,19 +367,16 @@ func writeEXT2Structures(file *os.File, partition *structs.Partition, superblock
 		}
 	}
 
-	//escribir bloque raiz
+	//escribir bloque raiz (BloqueCarpeta de tamano S_block_s)
 	rootBlock := createRootBlock()
 	if err := binary.Write(file, binary.LittleEndian, &rootBlock); err != nil {
 		return fmt.Errorf("error escribiendo bloque raiz: %v", err)
 	}
 
-	emptyBlock := structs.BloqueArchivo{}
-	for i := range emptyBlock.BContent {
-		emptyBlock.BContent[i] = 0
-	}
-
+	//inicializar todos los bloques restantes usando el tamano exacto S_block_s
+	emptyBlockSlot := make([]byte, superblock.S_block_s)
 	for i := int64(1); i < n*3; i++ {
-		if err := binary.Write(file, binary.LittleEndian, &emptyBlock); err != nil {
+		if _, err := file.Write(emptyBlockSlot); err != nil {
 			return fmt.Errorf("error escribiendo bloques vacios: %v", err)
 		}
 	}

@@ -65,7 +65,7 @@ func createDirectoryPath(mounted *MountedPartition, dirPath string, parents bool
 	}
 	defer file.Close()
 
-	_, superblock, err := getPartitionAndSuperblock(file, mounted)
+	partition, superblock, err := getPartitionAndSuperblock(file, mounted)
 	if err != nil {
 		return err
 	}
@@ -85,6 +85,7 @@ func createDirectoryPath(mounted *MountedPartition, dirPath string, parents bool
 	//asegurar que los directorios padre existen
 	parentInode, err := ensureParentDirectoriesForMkdir(file, superblock, parsedPath, parents, session)
 	if err != nil {
+		_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 		return err
 	}
 
@@ -92,9 +93,11 @@ func createDirectoryPath(mounted *MountedPartition, dirPath string, parents bool
 	if session.User != "root" {
 		hasPermission, err := checkWritePermissionForMkdir(file, superblock, parentInode, session)
 		if err != nil {
+			_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 			return fmt.Errorf("error al verificar permisos: %v", err)
 		}
 		if !hasPermission {
+			_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 			return fmt.Errorf("sin permisos de escritura en el directorio padre")
 		}
 	}
@@ -102,7 +105,13 @@ func createDirectoryPath(mounted *MountedPartition, dirPath string, parents bool
 	//crear el directorio final
 	_, err = createDirectoryForMkdir(file, superblock, parentInode, parsedPath.FileName, session)
 	if err != nil {
+		_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 		return fmt.Errorf("error al crear directorio: %v", err)
+	}
+
+	//persistir contadores actualizados en el superbloque
+	if err := syncSuperblockWithBitmaps(file, partition.Part_start, superblock); err != nil {
+		return fmt.Errorf("error al sincronizar superbloque: %v", err)
 	}
 
 	return nil

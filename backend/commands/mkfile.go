@@ -91,7 +91,7 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 	}
 	defer file.Close()
 
-	_, superblock, err := getPartitionAndSuperblock(file, mounted)
+	partition, superblock, err := getPartitionAndSuperblock(file, mounted)
 	if err != nil {
 		return err
 	}
@@ -99,6 +99,7 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 	//verificar o crear directorios padre
 	parentInode, err := ensureParentDirectories(file, superblock, parsedPath, recursive, session)
 	if err != nil {
+		_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 		return err
 	}
 
@@ -106,9 +107,11 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 	if session.User != "root" {
 		hasPermission, err := checkWritePermission(file, superblock, parentInode, session)
 		if err != nil {
+			_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 			return fmt.Errorf("error al verificar permisos: %v", err)
 		}
 		if !hasPermission {
+			_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 			return fmt.Errorf("sin permisos de escritura en el directorio padre")
 		}
 	}
@@ -116,18 +119,21 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 	//verificar si el archivo ya existe
 	exists, existingInode, err := checkFileExists(file, superblock, parsedPath)
 	if err != nil {
+		_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 		return fmt.Errorf("error al verificar existencia del archivo: %v", err)
 	}
 
 	//generar y validar contenido antes de eliminar un archivo existente
 	content, err := generateFileContent(size, contentFile)
 	if err != nil {
+		_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 		return fmt.Errorf("error al generar contenido: %v", err)
 	}
 
 	if exists {
 		if !opts.Force {
 			if !opts.Interactive {
+				_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 				return fmt.Errorf("el archivo '%s' ya existe; use -f o -overwrite para confirmar la sobrescritura", filePath)
 			}
 
@@ -139,11 +145,13 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 			fmt.Printf("El archivo '%s' ya existe. Desea sobrescribirlo? (s/n): ", filePath)
 			line, readErr := bufio.NewReader(inputReader).ReadString('\n')
 			if readErr != nil && readErr != io.EOF {
+				_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 				return fmt.Errorf("error al leer confirmacion: %v", readErr)
 			}
 
 			response := strings.ToLower(strings.TrimSpace(line))
 			if response != "s" && response != "si" {
+				_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 				return fmt.Errorf("operacion cancelada por el usuario")
 			}
 		}
@@ -151,6 +159,7 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 		//eliminar el archivo existente y su entrada en el directorio padre
 		err := deleteExistingFile(file, superblock, parentInode, parsedPath.FileName, existingInode)
 		if err != nil {
+			_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 			return fmt.Errorf("error al eliminar archivo existente: %v", err)
 		}
 	}
@@ -158,7 +167,13 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 	//crear el archivo
 	err = createNewFile(file, superblock, parsedPath.FileName, content, session, parentInode)
 	if err != nil {
+		_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 		return fmt.Errorf("error al crear archivo: %v", err)
+	}
+
+	//sincronizar y persistir contadores del superbloque en disco
+	if err := syncSuperblockWithBitmaps(file, partition.Part_start, superblock); err != nil {
+		return fmt.Errorf("error al sincronizar superbloque: %v", err)
 	}
 
 	return nil
@@ -438,6 +453,10 @@ func generateFileContent(size int, contentFile string) (string, error) {
 
 // crear nuevo archivo
 func createNewFile(file *os.File, superblock *structs.SuperBloque, fileName, content string, session *Session, parentInodeIndex int64) error {
+	if len(fileName) > 12 {
+		return fmt.Errorf("nombre demasiado largo: '%s' (maximo 12 caracteres)", fileName)
+	}
+
 	newInodeIndex, err := findFreeInode(file, superblock)
 	if err != nil {
 		return fmt.Errorf("no hay inodos libres: %v", err)
