@@ -1,5 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import './App.css';
+
+const BACKEND_URL = 'http://localhost:8080';
 
 interface CommandResult {
   command: string;
@@ -25,12 +27,35 @@ const App: React.FC = () => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lineNumbersRef = useRef<HTMLDivElement>(null);
 
-  const BACKEND_URL = 'http://localhost:8080';
+  const addToOutput = useCallback((command: string, result: string, isError: boolean = false) => {
+    const timestamp = new Date().toLocaleTimeString();
+    setOutput(prev => [...prev, {
+      command,
+      output: result,
+      timestamp,
+      isError
+    }]);
+  }, []);
 
-  
+  const checkBackendConnection = useCallback(async () => {
+    try {
+      const response = await fetch(`${BACKEND_URL}/health`);
+      if (response.ok) {
+        setIsConnected(true);
+        addToOutput('', 'Conectado al backend ExtreamFS', false);
+      } else {
+        setIsConnected(false);
+        addToOutput('', 'Error de conexión con el backend', true);
+      }
+    } catch {
+      setIsConnected(false);
+      addToOutput('', 'Backend no disponible. Asegúrate de que esté ejecutándose en puerto 8080', true);
+    }
+  }, [addToOutput]);
+
   useEffect(() => {
     checkBackendConnection();
-  }, []);
+  }, [checkBackendConnection]);
 
 
   useEffect(() => {
@@ -43,22 +68,6 @@ const App: React.FC = () => {
   const handleTextareaScroll = () => {
     if (textareaRef.current && lineNumbersRef.current) {
       lineNumbersRef.current.scrollTop = textareaRef.current.scrollTop;
-    }
-  };
-
-  const checkBackendConnection = async () => {
-    try {
-      const response = await fetch(`${BACKEND_URL}/health`);
-      if (response.ok) {
-        setIsConnected(true);
-        addToOutput('', 'Conectado al backend ExtreamFS', false);
-      } else {
-        setIsConnected(false);
-        addToOutput('', 'Error de conexión con el backend', true);
-      }
-    } catch (error) {
-      setIsConnected(false);
-      addToOutput('', 'Backend no disponible. Asegúrate de que esté ejecutándose en puerto 8080', true);
     }
   };
 
@@ -88,16 +97,6 @@ const App: React.FC = () => {
     };
 
     reader.readAsText(file);
-  };
-
-  const addToOutput = (command: string, result: string, isError: boolean = false) => {
-    const timestamp = new Date().toLocaleTimeString();
-    setOutput(prev => [...prev, {
-      command,
-      output: result,
-      timestamp,
-      isError
-    }]);
   };
 
   const executeCommands = async () => {
