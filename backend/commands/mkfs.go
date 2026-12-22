@@ -135,14 +135,14 @@ func createUsersFile(file *os.File, superblock *structs.SuperBloque) error {
 	//crear inodo para el archivo users.txt
 	now := time.Now().Unix()
 	fileInode := structs.Inodos{
-		I_uid:   0,
-		I_gid:   0,
+		I_uid:   1,
+		I_gid:   1,
 		I_s:     int64(len(usersContent)),
 		I_atime: now,
 		I_ctime: now,
 		I_mtime: now,
 		I_type:  '1',
-		I_perm:  [3]byte{'6', '4', '4'},
+		I_perm:  DefaultUsersPerm,
 	}
 
 	//el primer bloque apunta al bloque 1
@@ -381,14 +381,14 @@ func createRootInode() structs.Inodos {
 	now := time.Now().Unix()
 
 	inode := structs.Inodos{
-		I_uid:   0,
-		I_gid:   0,
+		I_uid:   1,
+		I_gid:   1,
 		I_s:     0,
 		I_atime: now,
 		I_ctime: now,
 		I_mtime: now,
 		I_type:  '0',
-		I_perm:  [3]byte{'7', '5', '5'},
+		I_perm:  DefaultRootDirPerm,
 	}
 
 	inode.I_block[0] = 0

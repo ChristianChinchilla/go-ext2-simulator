@@ -97,14 +97,14 @@ func validateAndGetNextGID(content, groupName string) (int, error) {
 				continue
 			}
 
-			//verificar si el grupo ya existe
-			if tipo == "G" && gid != 0 && name == groupName {
-				return 0, fmt.Errorf("el grupo '%s' ya existe", groupName)
-			}
-
-			//actualizar el gid maximo
-			if gid > maxGID {
-				maxGID = gid
+			//verificar si el grupo ya existe y actualizar GID maximo solo para grupos
+			if tipo == "G" && gid != 0 {
+				if name == groupName {
+					return 0, fmt.Errorf("el grupo '%s' ya existe", groupName)
+				}
+				if gid > maxGID {
+					maxGID = gid
+				}
 			}
 		}
 	}

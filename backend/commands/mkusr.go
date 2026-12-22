@@ -79,14 +79,14 @@ func createUserInUsersFile(mounted *MountedPartition, username, password, groupN
 		return fmt.Errorf("error al leer users.txt: %v", err)
 	}
 
-	//validar y obtener informacion necesaria
-	groupGID, err := validateAndGetUserInfo(currentContent, username, groupName)
+	//validar grupo, usuario duplicado y obtener siguiente UID unico
+	nextUID, err := validateAndGetNextUID(currentContent, username, groupName)
 	if err != nil {
 		return err
 	}
 
-	//crear la nueva linea del usuario
-	newUserLine := fmt.Sprintf("%s,U,%s,%s,%s\n", groupGID, groupName, username, password)
+	//crear la nueva linea del usuario con UID unico
+	newUserLine := fmt.Sprintf("%d,U,%s,%s,%s\n", nextUID, groupName, username, password)
 	newContent := currentContent + newUserLine
 
 	err = WriteUsersFileContent(mounted, newContent)
@@ -94,14 +94,14 @@ func createUserInUsersFile(mounted *MountedPartition, username, password, groupN
 		return fmt.Errorf("error al escribir users.txt: %v", err)
 	}
 
-	fmt.Printf("Linea agregada al users.txt: %s,U,%s,%s,%s\n", groupGID, groupName, username, password)
+	fmt.Printf("Usuario '%s' registrado en users.txt (UID=%d, grupo=%s)\n", username, nextUID, groupName)
 	return nil
 }
 
-// validar que el usuario no existe, el grupo existe y obtener ids
-func validateAndGetUserInfo(content, username, groupName string) (string, error) {
+// validar que el usuario no existe, el grupo existe y calcular el siguiente UID unico
+func validateAndGetNextUID(content, username, groupName string) (int, error) {
 	lines := strings.Split(content, "\n")
-	groupGID := ""
+	maxUID := 0
 	groupExists := false
 
 	for _, line := range lines {
@@ -125,14 +125,16 @@ func validateAndGetUserInfo(content, username, groupName string) (string, error)
 				name := strings.TrimSpace(parts[2])
 				if name == groupName {
 					groupExists = true
-					groupGID = idStr
-					fmt.Printf("Grupo '%s' encontrado con GID=%s\n", groupName, groupGID)
+					fmt.Printf("Grupo '%s' encontrado con GID=%d\n", groupName, id)
 				}
 			} else if tipo == "U" && id != 0 {
+				if id > maxUID {
+					maxUID = id
+				}
 				if len(parts) >= 4 {
 					existingUsername := strings.TrimSpace(parts[3])
 					if existingUsername == username {
-						return "", fmt.Errorf("el usuario '%s' ya existe", username)
+						return 0, fmt.Errorf("el usuario '%s' ya existe", username)
 					}
 				}
 			}
@@ -141,9 +143,8 @@ func validateAndGetUserInfo(content, username, groupName string) (string, error)
 
 	//verificar que el grupo existe
 	if !groupExists {
-		return "", fmt.Errorf("el grupo '%s' no existe", groupName)
+		return 0, fmt.Errorf("el grupo '%s' no existe", groupName)
 	}
 
-	//retornar el gid del grupo
-	return groupGID, nil
+	return maxUID + 1, nil
 }

@@ -90,6 +90,11 @@ func readFileFromEXT2WithPermissions(mounted *MountedPartition, filePath string,
 		return "", err
 	}
 
+	//impedir acceso de usuarios no autorizados al archivo de credenciales users.txt
+	if isProtectedSystemFile(filePath) && currentUser != "root" {
+		return "", fmt.Errorf("sin permisos de lectura para el archivo '%s'", filePath)
+	}
+
 	//navegacion por rutas completas
 	inodeIndex, err := findFileAtPath(file, superblock, filePath)
 	if err != nil {
@@ -109,8 +114,9 @@ func readFileFromEXT2WithPermissions(mounted *MountedPartition, filePath string,
 		return "", fmt.Errorf("'%s' no es un archivo", filePath)
 	}
 
-	//verificar permisos de lectura
-	if !hasReadPermission(&fileInode, currentUser) {
+	//verificar permisos de lectura para propietario, grupo u otros
+	allowed, permErr := hasReadPermission(file, superblock, &fileInode, currentUser)
+	if permErr != nil || !allowed {
 		return "", fmt.Errorf("sin permisos de lectura para el archivo '%s'", filePath)
 	}
 
@@ -123,30 +129,9 @@ func readFileFromEXT2WithPermissions(mounted *MountedPartition, filePath string,
 	return content, nil
 }
 
-// verificar permisos de lectura
-func hasReadPermission(inode *structs.Inodos, currentUser string) bool {
-	//permisos del root
-	if currentUser == "root" {
-		return true
-	}
-
-	//obtener permisos del archivo
-	permissions := string(inode.I_perm[:])
-
-	//verificar formato de permisos
-	if len(permissions) != 3 {
-		return false
-	}
-
-	//el primer digito
-	ownerPerms := permissions[0]
-
-	//verificar si el propietario tiene permiso de lectura
-	if ownerPerms >= '4' {
-		return true
-	}
-
-	return false
+// verificar permisos de lectura por propietario, grupo u otros
+func hasReadPermission(file *os.File, superblock *structs.SuperBloque, inode *structs.Inodos, currentUser string) (bool, error) {
+	return hasInodePermission(file, superblock, inode, currentUser, PermRead)
 }
 
 func findFileAtPath(file *os.File, superblock *structs.SuperBloque, filePath string) (int64, error) {

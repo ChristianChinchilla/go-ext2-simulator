@@ -195,6 +195,15 @@ func ensureParentDirectories(file *os.File, superblock *structs.SuperBloque, par
 			if !recursive {
 				return -1, fmt.Errorf("el directorio '%s' no existe. Use -r para crear directorios padre", dirName)
 			}
+			if session.User != "root" {
+				hasPermission, permErr := checkWritePermission(file, superblock, currentInodeIndex, session)
+				if permErr != nil {
+					return -1, fmt.Errorf("error al verificar permisos: %v", permErr)
+				}
+				if !hasPermission {
+					return -1, fmt.Errorf("sin permisos de escritura para crear directorio padre '%s'", dirName)
+				}
+			}
 
 			//crear el directorio
 			newDirInode, err := createDirectory(file, superblock, currentInodeIndex, dirName, session)
@@ -230,7 +239,7 @@ func createDirectory(file *os.File, superblock *structs.SuperBloque, parentInode
 	newDirInode.I_gid = 1
 	newDirInode.I_s = int64(binary.Size(structs.BloqueCarpeta{}))
 	newDirInode.I_type = '0'
-	newDirInode.I_perm = [3]byte{6, 6, 4}
+	newDirInode.I_perm = DefaultStandardPerm
 
 	currentTime := time.Now().Unix()
 	newDirInode.I_atime = currentTime
@@ -395,30 +404,11 @@ func checkWritePermission(file *os.File, superblock *structs.SuperBloque, dirIno
 		return false, fmt.Errorf("error al leer inodo del directorio: %v", err)
 	}
 
-	//si es root siempre tiene permisos
-	if session.User == "root" {
-		return true, nil
-	}
-
-	//obtener informacion del usuario actual
-	userInfo, err := getUserInfo(file, superblock, session.User)
+	//verificar permiso de escritura usando representacion unificada de I_perm
+	hasWritePermission, err := hasInodePermission(file, superblock, &dirInode, session.User, PermWrite)
 	if err != nil {
 		return false, fmt.Errorf("error al obtener informacion del usuario: %v", err)
 	}
-
-	//determinar categoria del usuario
-	var permissionIndex int
-	if userInfo.UID == dirInode.I_uid {
-		permissionIndex = 0
-	} else if userInfo.GID == dirInode.I_gid {
-		permissionIndex = 1
-	} else {
-		permissionIndex = 2
-	}
-
-	//verificar permiso de escritura
-	permission := dirInode.I_perm[permissionIndex]
-	hasWritePermission := (permission & 2) != 0
 
 	return hasWritePermission, nil
 }
@@ -459,7 +449,7 @@ func createNewFile(file *os.File, superblock *structs.SuperBloque, fileName, con
 	newFileInode.I_gid = 1
 	newFileInode.I_s = int64(len(content))
 	newFileInode.I_type = '1'
-	newFileInode.I_perm = [3]byte{6, 6, 4}
+	newFileInode.I_perm = DefaultStandardPerm
 
 	currentTime := time.Now().Unix()
 	newFileInode.I_atime = currentTime
