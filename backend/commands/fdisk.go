@@ -100,8 +100,8 @@ func ExecuteFdisk(size int64, unit string, diskName string, tipo string, fit str
 		return
 	}
 
-	//validar espacio disponible
-	if err := validateAvailableSpace(sizeInBytes, &mbr, tipo); err != nil {
+	//validar espacio disponible (incluyendo capacidad acumulada de EBR y logicas)
+	if err := validateAvailableSpace(sizeInBytes, &mbr, tipo, file); err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
@@ -270,9 +270,9 @@ func validatePartitionConstraints(tipo string, mbr *structs.MBR) error {
 	return nil
 }
 
-func validateAvailableSpace(sizeInBytes int64, mbr *structs.MBR, tipo string) error {
+func validateAvailableSpace(sizeInBytes int64, mbr *structs.MBR, tipo string, file *os.File) error {
 	if tipo == "L" {
-		return validateLogicalPartitionSpace(sizeInBytes, mbr)
+		return validateLogicalPartitionSpace(sizeInBytes, mbr, file)
 	}
 
 	usedSpace := int64(512) // MBR
@@ -292,18 +292,95 @@ func validateAvailableSpace(sizeInBytes int64, mbr *structs.MBR, tipo string) er
 	return nil
 }
 
-func validateLogicalPartitionSpace(sizeInBytes int64, mbr *structs.MBR) error {
+const extendedHeaderReserve int64 = 1024
 
-	for _, partition := range mbr.Mbr_partitions {
-		if partition.Part_status != '0' && partition.Part_type == 'E' {
-
-			if sizeInBytes > partition.Part_s-1024 {
-				return fmt.Errorf("no hay espacio suficiente en la partición extendida")
-			}
-			return nil
+func findExtendedPartition(mbr *structs.MBR) *structs.Partition {
+	for i := range mbr.Mbr_partitions {
+		part := &mbr.Mbr_partitions[i]
+		if part.Part_status != '0' && part.Part_type == 'E' {
+			return part
 		}
 	}
-	return fmt.Errorf("no se encontró partición extendida")
+	return nil
+}
+
+// recorre la cadena de EBRs y calcula la posicion del siguiente EBR dentro de la extendida
+func inspectExtendedChain(extendedPartition *structs.Partition, file *os.File) (int64, structs.EBR, int64, error) {
+	ebrSize := int64(binary.Size(structs.EBR{}))
+	extStart := extendedPartition.Part_start
+	extEnd := extStart + extendedPartition.Part_s
+
+	pos := extStart
+	var lastPos int64 = -1
+	var lastEBR structs.EBR
+
+	const maxEBRChain = 1024
+	for steps := 0; steps < maxEBRChain; steps++ {
+		if pos < extStart || pos+ebrSize > extEnd {
+			return 0, structs.EBR{}, 0, fmt.Errorf("posicion de EBR fuera de los limites de la particion extendida")
+		}
+
+		if _, err := file.Seek(pos, 0); err != nil {
+			return 0, structs.EBR{}, 0, fmt.Errorf("error al buscar EBR en disco: %v", err)
+		}
+
+		var cur structs.EBR
+		if err := binary.Read(file, binary.LittleEndian, &cur); err != nil {
+			return 0, structs.EBR{}, 0, fmt.Errorf("error leyendo EBR existente: %v", err)
+		}
+
+		lastPos = pos
+		lastEBR = cur
+
+		if cur.PartNext == -1 {
+			break
+		}
+		if cur.PartNext <= pos {
+			return 0, structs.EBR{}, 0, fmt.Errorf("cadena de EBR corrupta en la particion extendida")
+		}
+		pos = cur.PartNext
+	}
+
+	var nextEBRPos int64
+	if lastPos == extStart && lastEBR.PartMount == 0 {
+		// primer espacio tras la cabecera reservada de la particion extendida
+		nextEBRPos = extStart + extendedHeaderReserve
+	} else {
+		// considerar el tamano del EBR anterior si el registro antiguo guardaba PartStart == lastPos
+		if lastEBR.PartStart == lastPos {
+			nextEBRPos = lastPos + ebrSize + lastEBR.PartS
+		} else {
+			nextEBRPos = lastEBR.PartStart + lastEBR.PartS
+		}
+	}
+
+	return lastPos, lastEBR, nextEBRPos, nil
+}
+
+func validateLogicalPartitionSpace(sizeInBytes int64, mbr *structs.MBR, file *os.File) error {
+	extendedPartition := findExtendedPartition(mbr)
+	if extendedPartition == nil {
+		return fmt.Errorf("no se encontro particion extendida")
+	}
+
+	_, _, nextEBRPos, err := inspectExtendedChain(extendedPartition, file)
+	if err != nil {
+		return err
+	}
+
+	ebrSize := int64(binary.Size(structs.EBR{}))
+	extEnd := extendedPartition.Part_start + extendedPartition.Part_s
+	availableForData := extEnd - nextEBRPos - ebrSize
+	if availableForData < 0 {
+		availableForData = 0
+	}
+
+	if nextEBRPos+ebrSize+sizeInBytes > extEnd {
+		return fmt.Errorf("no hay espacio suficiente en la particion extendida. Disponible: %d bytes, Requerido: %d bytes (EBR: %d bytes)",
+			availableForData, sizeInBytes, ebrSize)
+	}
+
+	return nil
 }
 
 func findFreePartitionSlot(mbr *structs.MBR) int {
@@ -459,22 +536,12 @@ func calculateFirstFit(mbr *structs.MBR, sizeNeeded int64) int64 {
 }
 
 func handleLogicalPartition(mbr *structs.MBR, sizeInBytes int64, fit string, name string, file *os.File) (int64, error) {
-
-	var extendedPartition *structs.Partition
-	for i := range mbr.Mbr_partitions {
-		part := &mbr.Mbr_partitions[i]
-		if part.Part_status != '0' && part.Part_type == 'E' {
-			extendedPartition = part
-			break
-		}
-	}
-
+	extendedPartition := findExtendedPartition(mbr)
 	if extendedPartition == nil {
-		return 0, fmt.Errorf("no se encontró partición extendida")
+		return 0, fmt.Errorf("no se encontro particion extendida")
 	}
 
-	// antes de crear, verificar nombres duplicados en la lista de EBRs
-	// recorrer cadena de EBRs desde el inicio de la partición extendida
+	// verificar duplicados en la cadena de EBRs antes de modificar el disco
 	pos := extendedPartition.Part_start
 	for pos >= 0 {
 		if _, err := file.Seek(pos, 0); err != nil {
@@ -486,11 +553,10 @@ func handleLogicalPartition(mbr *structs.MBR, sizeInBytes int64, fit string, nam
 			break
 		}
 
-		// solo comparar si el EBR está en uso
 		if existing.PartMount != 0 {
 			existingName := strings.TrimSpace(strings.TrimRight(string(existing.PartName[:]), "\x00"))
 			if existingName == name {
-				return 0, fmt.Errorf("ya existe una partición con el nombre '%s'", name)
+				return 0, fmt.Errorf("ya existe una particion con el nombre '%s'", name)
 			}
 		}
 
@@ -500,49 +566,24 @@ func handleLogicalPartition(mbr *structs.MBR, sizeInBytes int64, fit string, nam
 		pos = existing.PartNext
 	}
 
-	// si no existe duplicado, recorrer hasta el último EBR para anexar
-	pos = extendedPartition.Part_start
-	var lastPos int64 = -1
-	var lastEBR structs.EBR
-
-	for {
-		if _, err := file.Seek(pos, 0); err != nil {
-			return 0, fmt.Errorf("error al buscar EBR en disco: %v", err)
-		}
-
-		var cur structs.EBR
-		if err := binary.Read(file, binary.LittleEndian, &cur); err != nil {
-			return 0, fmt.Errorf("error leyendo EBR existente: %v", err)
-		}
-
-		// comparar nombre si EBR en uso
-		if cur.PartMount != 0 {
-			curName := strings.TrimSpace(strings.TrimRight(string(cur.PartName[:]), "\x00"))
-			if curName == name {
-				return 0, fmt.Errorf("ya existe una partición con el nombre '%s'", name)
-			}
-		}
-
-		lastPos = pos
-		lastEBR = cur
-
-		if cur.PartNext == -1 {
-			break
-		}
-		pos = cur.PartNext
+	// calcular la posicion exacta del nuevo EBR y validar limites antes de escribir
+	lastPos, lastEBR, ebrPosition, err := inspectExtendedChain(extendedPartition, file)
+	if err != nil {
+		return 0, err
 	}
 
-	// calcular posición para el nuevo EBR
-	var ebrPosition int64
-	if lastPos == extendedPartition.Part_start {
-		// primer EBR (cabecera de extendida), colocar primer lógica justo después
-		ebrPosition = extendedPartition.Part_start + 1024
-	} else {
-		// anexar después del último lógico
-		ebrPosition = lastEBR.PartStart + lastEBR.PartS
+	ebrSize := int64(binary.Size(structs.EBR{}))
+	extEnd := extendedPartition.Part_start + extendedPartition.Part_s
+	if ebrPosition+ebrSize+sizeInBytes > extEnd {
+		availableForData := extEnd - ebrPosition - ebrSize
+		if availableForData < 0 {
+			availableForData = 0
+		}
+		return 0, fmt.Errorf("no hay espacio suficiente en la particion extendida. Disponible: %d bytes, Requerido: %d bytes (EBR: %d bytes)",
+			availableForData, sizeInBytes, ebrSize)
 	}
 
-	// actualizar PartNext del último EBR para apuntar al nuevo
+	// actualizar PartNext del ultimo EBR para apuntar al nuevo
 	if lastPos >= 0 {
 		lastEBR.PartNext = ebrPosition
 		if _, err := file.Seek(lastPos, 0); err != nil {
@@ -553,11 +594,11 @@ func handleLogicalPartition(mbr *structs.MBR, sizeInBytes int64, fit string, nam
 		}
 	}
 
-	// crear y escribir nuevo EBR
+	// crear y escribir nuevo EBR; los datos de la particion inician tras la estructura EBR
 	newEBR := structs.EBR{
 		PartMount: 1,
 		PartFit:   fit[0],
-		PartStart: ebrPosition,
+		PartStart: ebrPosition + ebrSize,
 		PartS:     sizeInBytes,
 		PartNext:  -1,
 	}
