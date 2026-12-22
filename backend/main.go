@@ -214,10 +214,10 @@ func executeCommand(command string, args []string, fullLine string, interactive 
 			return err
 		}
 		if *diskName == "" {
-			return fmt.Errorf("el parámetro -diskName es obligatorio para rmdisk")
+			return fmt.Errorf("el parametro -diskName es obligatorio para rmdisk")
 		}
 
-		commands.ExecuteRmdisk(*diskName)
+		return commands.ExecuteRmdiskWithResult(*diskName)
 	case "fdisk":
 		fdiskCmd := flag.NewFlagSet("fdisk", flag.ContinueOnError)
 		size := fdiskCmd.Int64("size", 0, "Tamaño de la partición")

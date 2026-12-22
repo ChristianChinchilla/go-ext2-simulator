@@ -212,3 +212,15 @@ func GetMountedPartition(id string) *MountedPartition {
 	}
 	return nil
 }
+
+// retorna los identificadores de particiones montadas que pertenecen al disco indicado
+func GetMountedPartitionIDsByDisk(diskPath string) []string {
+	targetKey := normalizeDiskKey(diskPath)
+	var ids []string
+	for _, mounted := range mountedPartitions {
+		if normalizeDiskKey(mounted.Path) == targetKey {
+			ids = append(ids, mounted.ID)
+		}
+	}
+	return ids
+}
