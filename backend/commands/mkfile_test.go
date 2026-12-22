@@ -11,6 +11,7 @@ import (
 func resetGlobalStateForTest() {
 	mountedPartitions = nil
 	diskCounters = make(map[string]int)
+	diskLetters = make(map[string]byte)
 	currentSession = nil
 }
 

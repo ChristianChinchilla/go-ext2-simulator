@@ -20,6 +20,7 @@ type MountedPartition struct {
 // variable global para almacenar particiones montadas simulando ram
 var mountedPartitions []MountedPartition
 var diskCounters = make(map[string]int)
+var diskLetters = make(map[string]byte)
 
 func ExecuteMount(diskName string, name string) {
 	if name == "" {
@@ -57,6 +58,7 @@ func ExecuteMount(diskName string, name string) {
 
 	//buscar la particion por nombre
 	var foundPartition *structs.Partition
+	var foundPartitionName string
 	var partitionIndex int = -1
 
 	for i, partition := range mbr.Mbr_partitions {
@@ -75,6 +77,7 @@ func ExecuteMount(diskName string, name string) {
 				if partition.Part_type == 'P' {
 					partitionCopy := partition
 					foundPartition = &partitionCopy
+					foundPartitionName = partitionName
 					partitionIndex = i
 					break
 				} else {
@@ -90,22 +93,28 @@ func ExecuteMount(diskName string, name string) {
 		return
 	}
 
-	//verificar si la particion ya esta montada
+	//normalizar clave de disco para asociar letra y contador de forma consistente
+	diskKey := normalizeDiskKey(fullPath)
+
+	//verificar si la particion ya esta montada (insensible a mayusculas)
 	for _, mounted := range mountedPartitions {
-		if mounted.Path == fullPath && mounted.Name == name {
-			fmt.Printf("Error: La partición '%s' del disco '%s' ya está montada con ID '%s'.\n", name, diskName, mounted.ID)
+		if normalizeDiskKey(mounted.Path) == diskKey && strings.EqualFold(mounted.Name, foundPartitionName) {
+			fmt.Printf("Error: La particion '%s' del disco '%s' ya esta montada con ID '%s'.\n", foundPartitionName, diskName, mounted.ID)
 			return
 		}
 	}
 
-	//generar el id y correlativo
-	// generar ID usando el nombre del disco (sin ruta)
-	id := generatePartitionID(diskName)
+	//generar el id y correlativo evitando duplicados
+	id, err := generatePartitionID(diskKey)
+	if err != nil {
+		fmt.Printf("Error al generar ID de montaje: %v\n", err)
+		return
+	}
 	correlativo := generateCorrelativo()
 
 	//actualizar la particion en el mbr del disco
 	mbr.Mbr_partitions[partitionIndex].Part_correlative = int64(correlativo)
-	copy(mbr.Mbr_partitions[partitionIndex].Part_id[:], []byte(id)[:4])
+	copy(mbr.Mbr_partitions[partitionIndex].Part_id[:], []byte(id))
 
 	//escribir el mbr actualizado de vuelta al disco
 	file.Seek(0, 0)
@@ -118,7 +127,7 @@ func ExecuteMount(diskName string, name string) {
 	mountedPartition := MountedPartition{
 		ID:   id,
 		Path: fullPath,
-		Name: name,
+		Name: foundPartitionName,
 		Size: foundPartition.Part_s,
 	}
 
@@ -138,43 +147,45 @@ func generateCorrelativo() int {
 	return len(mountedPartitions) + 1
 }
 
-func generatePartitionID(diskPath string) string {
-	//ultimos dos digitos del carnet
-	carnetSuffix := "27"
-
-	//verificar si es el mismo disco o uno nuevo
-	partitionNumber, exists := diskCounters[diskPath]
-	if !exists {
-
-		partitionNumber = 1
-		diskCounters[diskPath] = partitionNumber
-	} else {
-
-		partitionNumber++
-		diskCounters[diskPath] = partitionNumber
-	}
-
-	//determinar la letra segun el numero de discos montados
-	currentLetter := getLetter()
-
-	//formato ultimos 2 digitos numero de particion letra
-	return fmt.Sprintf("%s%d%c", carnetSuffix, partitionNumber, currentLetter)
+func normalizeDiskKey(diskPath string) string {
+	return strings.ToLower(filepath.Clean(diskPath))
 }
 
-func getLetter() byte {
+func generatePartitionID(diskKey string) (string, error) {
+	//prefijo fijo del identificador de montaje
+	idPrefix := "27"
 
-	uniqueDisks := len(diskCounters)
+	//obtener o asignar una letra unica y estable para este disco
+	currentLetter, err := getLetterForDisk(diskKey)
+	if err != nil {
+		return "", err
+	}
 
-	if uniqueDisks == 1 {
-		return 'A'
+	//incrementar contador por disco asegurando que el ID no exista previamente
+	partitionNumber := diskCounters[diskKey] + 1
+	id := fmt.Sprintf("%s%d%c", idPrefix, partitionNumber, currentLetter)
+	for GetMountedPartition(id) != nil {
+		partitionNumber++
+		id = fmt.Sprintf("%s%d%c", idPrefix, partitionNumber, currentLetter)
+	}
+
+	diskCounters[diskKey] = partitionNumber
+	return id, nil
+}
+
+func getLetterForDisk(diskKey string) (byte, error) {
+	if letter, exists := diskLetters[diskKey]; exists {
+		return letter, nil
 	}
 
 	letters := "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	if uniqueDisks-1 < len(letters) {
-		return letters[uniqueDisks-1]
+	if len(diskLetters) >= len(letters) {
+		return 0, fmt.Errorf("se alcanzo el limite maximo de letras de montaje (A-Z)")
 	}
 
-	return 'Z'
+	letter := letters[len(diskLetters)]
+	diskLetters[diskKey] = letter
+	return letter, nil
 }
 
 func ExecuteMounted() {
