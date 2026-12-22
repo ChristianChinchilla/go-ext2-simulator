@@ -2,61 +2,81 @@ package commands
 
 import (
 	"backend/structs"
+	"bufio"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 )
 
+// opciones de ejecucion para el comando mkfile
+type MkfileOptions struct {
+	Force       bool
+	Interactive bool
+	Input       io.Reader
+}
+
 func ExecuteMkfile(path string, recursive bool, size int, contentFile string) {
+	_ = ExecuteMkfileWithOptions(path, recursive, size, contentFile, MkfileOptions{
+		Interactive: true,
+	})
+}
+
+func ExecuteMkfileWithOptions(path string, recursive bool, size int, contentFile string, opts MkfileOptions) error {
 	//verificar sesion activa
 	if !RequireActiveSession() {
-		return
+		return fmt.Errorf("no existe una sesion activa")
 	}
 
 	//validar parametros obligatorios
 	if path == "" {
-		fmt.Println("Error: el parámetro -path es obligatorio para mkfile.")
-		return
+		err := fmt.Errorf("el parametro -path es obligatorio para mkfile")
+		fmt.Printf("Error: %v.\n", err)
+		return err
 	}
 
 	//validar que el tamano no sea negativo
 	if size < 0 {
-		fmt.Println("Error: el parámetro -size no puede ser negativo.")
-		return
+		err := fmt.Errorf("el parametro -size no puede ser negativo")
+		fmt.Printf("Error: %v.\n", err)
+		return err
 	}
 
 	//obtener sesion actual
 	session := GetCurrentSession()
 	if session == nil {
-		fmt.Println("Error: No se pudo obtener la sesión actual.")
-		return
+		err := fmt.Errorf("no se pudo obtener la sesion actual")
+		fmt.Printf("Error: %v.\n", err)
+		return err
 	}
 
 	//buscar la particion montada de la sesion
 	mounted := GetMountedPartition(session.PartitionID)
 	if mounted == nil {
-		fmt.Printf("Error: No se encontró la partición montada con ID '%s'.\n", session.PartitionID)
-		return
+		err := fmt.Errorf("no se encontro la particion montada con ID '%s'", session.PartitionID)
+		fmt.Printf("Error: %v.\n", err)
+		return err
 	}
 
 	//crear el archivo
-	err := createFile(mounted, path, recursive, size, contentFile, session)
+	err := createFile(mounted, path, recursive, size, contentFile, session, opts)
 	if err != nil {
 		fmt.Printf("Error al crear el archivo '%s': %v\n", path, err)
-		return
+		return err
 	}
 
 	fmt.Printf("Archivo '%s' creado exitosamente.\n", path)
+	return nil
 }
 
 // crear archivo con todas las validaciones
-func createFile(mounted *MountedPartition, filePath string, recursive bool, size int, contentFile string, session *Session) error {
+func createFile(mounted *MountedPartition, filePath string, recursive bool, size int, contentFile string, session *Session, opts MkfileOptions) error {
 	parsedPath := parsePath(filePath)
 	if parsedPath == nil {
-		return fmt.Errorf("ruta inválida: %s", filePath)
+		return fmt.Errorf("ruta invalida: %s", filePath)
 	}
 
 	//validar que es una ruta absoluta
@@ -82,30 +102,7 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 		return err
 	}
 
-	//verificar si el archivo ya existe
-	exists, existingInode, err := checkFileExists(file, superblock, parsedPath)
-	if err != nil {
-		return fmt.Errorf("error al verificar existencia del archivo: %v", err)
-	}
-
-	if exists {
-		//preguntar si se desea sobreescribir
-		var response string
-		fmt.Printf("El archivo '%s' ya existe. ¿Desea sobreescribirlo? (s/n): ", filePath)
-		fmt.Scanln(&response)
-
-		if strings.ToLower(response) != "s" && strings.ToLower(response) != "si" {
-			return fmt.Errorf("operacion cancelada por el usuario")
-		}
-
-		//eliminar el archivo existente
-		err := deleteExistingFile(file, superblock, existingInode)
-		if err != nil {
-			return fmt.Errorf("error al eliminar archivo existente: %v", err)
-		}
-	}
-
-	//verificar permisos de escritura en el directorio padre
+	//verificar permisos de escritura en el directorio padre antes de modificar
 	if session.User != "root" {
 		hasPermission, err := checkWritePermission(file, superblock, parentInode, session)
 		if err != nil {
@@ -116,10 +113,46 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 		}
 	}
 
-	//generar contenido del archivo
+	//verificar si el archivo ya existe
+	exists, existingInode, err := checkFileExists(file, superblock, parsedPath)
+	if err != nil {
+		return fmt.Errorf("error al verificar existencia del archivo: %v", err)
+	}
+
+	//generar y validar contenido antes de eliminar un archivo existente
 	content, err := generateFileContent(size, contentFile)
 	if err != nil {
 		return fmt.Errorf("error al generar contenido: %v", err)
+	}
+
+	if exists {
+		if !opts.Force {
+			if !opts.Interactive {
+				return fmt.Errorf("el archivo '%s' ya existe; use -f o -overwrite para confirmar la sobrescritura", filePath)
+			}
+
+			//solicitar confirmacion explicita en modo CLI interactivo
+			inputReader := opts.Input
+			if inputReader == nil {
+				inputReader = os.Stdin
+			}
+			fmt.Printf("El archivo '%s' ya existe. Desea sobrescribirlo? (s/n): ", filePath)
+			line, readErr := bufio.NewReader(inputReader).ReadString('\n')
+			if readErr != nil && readErr != io.EOF {
+				return fmt.Errorf("error al leer confirmacion: %v", readErr)
+			}
+
+			response := strings.ToLower(strings.TrimSpace(line))
+			if response != "s" && response != "si" {
+				return fmt.Errorf("operacion cancelada por el usuario")
+			}
+		}
+
+		//eliminar el archivo existente y su entrada en el directorio padre
+		err := deleteExistingFile(file, superblock, parentInode, parsedPath.FileName, existingInode)
+		if err != nil {
+			return fmt.Errorf("error al eliminar archivo existente: %v", err)
+		}
 	}
 
 	//crear el archivo
@@ -563,8 +596,8 @@ func addEntryToDirectory(file *os.File, superblock *structs.SuperBloque, dirInod
 	return fmt.Errorf("directorio lleno no se puede agregar mas entradas")
 }
 
-// eliminar archivo existente
-func deleteExistingFile(file *os.File, superblock *structs.SuperBloque, fileInodeIndex int64) error {
+// eliminar archivo existente y limpiar su entrada en el directorio padre
+func deleteExistingFile(file *os.File, superblock *structs.SuperBloque, parentInodeIndex int64, fileName string, fileInodeIndex int64) error {
 	inodePosition := superblock.S_inode_start + (fileInodeIndex * superblock.S_inode_s)
 	file.Seek(inodePosition, 0)
 	var fileInode structs.Inodos
@@ -584,6 +617,61 @@ func deleteExistingFile(file *os.File, superblock *structs.SuperBloque, fileInod
 	//marcar inodo como libre
 	if err := markInodeAsFree(file, superblock, fileInodeIndex); err != nil {
 		return fmt.Errorf("error al liberar inodo: %v", err)
+	}
+
+	//remover la entrada previa del directorio padre para evitar duplicados
+	if err := removeEntryFromDirectory(file, superblock, parentInodeIndex, fileName, fileInodeIndex); err != nil {
+		return fmt.Errorf("error al limpiar entrada del directorio padre: %v", err)
+	}
+
+	return nil
+}
+
+// remover una entrada especifica de un directorio
+func removeEntryFromDirectory(file *os.File, superblock *structs.SuperBloque, dirInodeIndex int64, itemName string, itemInodeIndex int64) error {
+	inodePosition := superblock.S_inode_start + (dirInodeIndex * superblock.S_inode_s)
+	if _, err := file.Seek(inodePosition, 0); err != nil {
+		return err
+	}
+
+	var dirInode structs.Inodos
+	if err := binary.Read(file, binary.LittleEndian, &dirInode); err != nil {
+		return err
+	}
+
+	for i := 0; i < 15; i++ {
+		if dirInode.I_block[i] == -1 {
+			continue
+		}
+
+		blockPosition := superblock.S_block_start + (dirInode.I_block[i] * superblock.S_block_s)
+		if _, err := file.Seek(blockPosition, 0); err != nil {
+			return err
+		}
+
+		var dirBlock structs.BloqueCarpeta
+		if err := binary.Read(file, binary.LittleEndian, &dirBlock); err != nil {
+			return err
+		}
+
+		for j := 0; j < 4; j++ {
+			if dirBlock.BContent[j].BInodo != itemInodeIndex {
+				continue
+			}
+
+			entryName := strings.TrimRight(string(dirBlock.BContent[j].BName[:]), "\x00")
+			if entryName == itemName {
+				dirBlock.BContent[j].BInodo = -1
+				for k := range dirBlock.BContent[j].BName {
+					dirBlock.BContent[j].BName[k] = 0
+				}
+
+				if _, err := file.Seek(blockPosition, 0); err != nil {
+					return err
+				}
+				return binary.Write(file, binary.LittleEndian, &dirBlock)
+			}
+		}
 	}
 
 	return nil

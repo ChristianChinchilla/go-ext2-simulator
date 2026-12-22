@@ -178,7 +178,7 @@ func executeCommandFromHTTP(commandLine string) (string, error) {
 	command := strings.ToLower(parts[0])
 	args := parts[1:]
 
-	err = executeCommand(command, args, commandLine)
+	err = executeCommand(command, args, commandLine, false)
 
 	//restaurar stdout y obtener salida
 	w.Close()
@@ -189,7 +189,7 @@ func executeCommandFromHTTP(commandLine string) (string, error) {
 }
 
 // funcion para ejecutar comandos
-func executeCommand(command string, args []string, fullLine string) error {
+func executeCommand(command string, args []string, fullLine string, interactive bool) error {
 	switch command {
 	case "mkdisk":
 		mkdiskCmd := flag.NewFlagSet("mkdisk", flag.ContinueOnError)
@@ -367,17 +367,22 @@ func executeCommand(command string, args []string, fullLine string) error {
 		mkfileCmd := flag.NewFlagSet("mkfile", flag.ContinueOnError)
 		path := mkfileCmd.String("path", "", "Ruta del archivo a crear")
 		recursive := mkfileCmd.Bool("r", false, "Crear directorios padre si no existen")
-		size := mkfileCmd.Int("size", 0, "Tamaño del archivo en bytes")
+		size := mkfileCmd.Int("size", 0, "Tamano del archivo en bytes")
 		cont := mkfileCmd.String("cont", "", "Archivo del sistema con contenido")
+		force := mkfileCmd.Bool("f", false, "Confirmar sobrescritura si el archivo ya existe")
+		overwrite := mkfileCmd.Bool("overwrite", false, "Confirmar sobrescritura si el archivo ya existe")
 
 		if err := mkfileCmd.Parse(args); err != nil {
 			return err
 		}
 		if *path == "" {
-			return fmt.Errorf("el parámetro -path es obligatorio para mkfile")
+			return fmt.Errorf("el parametro -path es obligatorio para mkfile")
 		}
 
-		commands.ExecuteMkfile(*path, *recursive, *size, *cont)
+		return commands.ExecuteMkfileWithOptions(*path, *recursive, *size, *cont, commands.MkfileOptions{
+			Force:       *force || *overwrite,
+			Interactive: interactive,
+		})
 
 	case "mkdir":
 		mkdirArgs := parseArguments(fullLine)[1:]
@@ -456,7 +461,7 @@ func startCLI() {
 		command := strings.ToLower(parts[0])
 		args := parts[1:]
 
-		if err := executeCommand(command, args, line); err != nil {
+		if err := executeCommand(command, args, line, true); err != nil {
 			fmt.Printf("Error: %v\n", err)
 		}
 	}
