@@ -39,11 +39,75 @@ interface ReportsListResponse {
   error?: string;
 }
 
+interface LogicalPartitionInfo {
+  name: string;
+  type: string;
+  fit: string;
+  start: number;
+  size: number;
+  ebrStart: number;
+  ebrSize: number;
+  status: string;
+  percentage: number;
+}
+
+interface PartitionInfo {
+  name: string;
+  type: string;
+  fit: string;
+  start: number;
+  size: number;
+  status: string;
+  mounted: boolean;
+  mountId?: string;
+  hasSession: boolean;
+  percentage: number;
+  logical?: LogicalPartitionInfo[];
+}
+
+interface DiskSegmentInfo {
+  type: 'mbr' | 'primary' | 'extended' | 'logical' | 'ebr' | 'free' | string;
+  name: string;
+  start: number;
+  size: number;
+  percentage: number;
+}
+
+interface DiskInfo {
+  name: string;
+  totalSize: number;
+  usedSize: number;
+  freeSize: number;
+  usedPercentage: number;
+  fit: string;
+  signature: number;
+  mountedCount: number;
+  corrupted?: boolean;
+  error?: string;
+  partitions: PartitionInfo[];
+  segments: DiskSegmentInfo[];
+}
+
+interface DisksListResponse {
+  success: boolean;
+  disks?: DiskInfo[];
+  error?: string;
+}
+
 const formatReportSize = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 };
+
+const quoteCommandArg = (value: string): string => {
+  if (/\s/.test(value)) {
+    return `"${value.replace(/"/g, '')}"`;
+  }
+  return value;
+};
+
+const DISK_MUTATING_COMMAND_PATTERN = /^(mkdisk|rmdisk|fdisk|mount|unmount|mkfs|login|logout)(\s|$)/i;
 
 const App: React.FC = () => {
   const [commands, setCommands] = useState<string>('');
@@ -58,6 +122,10 @@ const App: React.FC = () => {
   const [reportContent, setReportContent] = useState<string>('');
   const [isLoadingContent, setIsLoadingContent] = useState(false);
   const [contentError, setContentError] = useState<string | null>(null);
+  const [disks, setDisks] = useState<DiskInfo[]>([]);
+  const [isLoadingDisks, setIsLoadingDisks] = useState(false);
+  const [disksError, setDisksError] = useState<string | null>(null);
+  const [diskActionKey, setDiskActionKey] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -257,6 +325,111 @@ const App: React.FC = () => {
     }
   }, [ensureSession, saveSessionId]);
 
+  const fetchDisks = useCallback(async (overrideSessionId?: string) => {
+    const activeId = overrideSessionId || sessionIdRef.current;
+    if (!activeId) {
+      setDisks([]);
+      return;
+    }
+
+    setIsLoadingDisks(true);
+    setDisksError(null);
+    try {
+      const response = await fetch(`${BACKEND_URL}/disks`, {
+        method: 'GET',
+        headers: {
+          'X-Session-ID': activeId,
+        },
+      });
+      if (response.status === 401) {
+        saveSessionId(null);
+        setDisks([]);
+        setDisksError('La sesion expiro al consultar los discos virtuales.');
+        return;
+      }
+      const data: DisksListResponse = await response.json();
+      if (response.ok && data.success) {
+        setDisks(Array.isArray(data.disks) ? data.disks : []);
+      } else {
+        setDisksError(data.error || 'No se pudo obtener el listado de discos virtuales.');
+      }
+    } catch {
+      setDisksError('Error de conexion al consultar los discos virtuales.');
+    } finally {
+      setIsLoadingDisks(false);
+    }
+  }, [saveSessionId]);
+
+  const handlePartitionMountToggle = useCallback(async (diskName: string, partition: PartitionInfo) => {
+    const activeId = sessionIdRef.current || await ensureSession(false);
+    if (!activeId) {
+      setDisksError('No hay una sesion valida para operar sobre el disco.');
+      return;
+    }
+
+    const command = partition.mounted && partition.mountId
+      ? `unmount -id=${quoteCommandArg(partition.mountId)}`
+      : `mount -diskName=${quoteCommandArg(diskName)} -name=${quoteCommandArg(partition.name)}`;
+    const actionId = `${diskName}:${partition.name}`;
+
+    setDiskActionKey(actionId);
+    setDisksError(null);
+
+    try {
+      const response = await fetch(`${BACKEND_URL}/execute`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Session-ID': activeId,
+        },
+        body: JSON.stringify({ command }),
+      });
+
+      if (response.status === 401) {
+        saveSessionId(null);
+        setDisks([]);
+        setReports([]);
+        setSelectedReport(null);
+        setReportContent('');
+        const renewed = await ensureSession(true);
+        if (renewed) {
+          await Promise.all([fetchDisks(renewed), fetchReports(renewed)]);
+        }
+        setDisksError('La sesion anterior expiro. Se inicio una nueva sesion aislada.');
+        return;
+      }
+
+      if (!response.ok) {
+        let detail = `Error HTTP ${response.status}`;
+        try {
+          const errBody: BackendResponse = await response.json();
+          if (errBody.error) detail = errBody.error;
+        } catch {
+          // conservar mensaje HTTP generico si no hay cuerpo JSON
+        }
+        setDisksError(detail);
+        addToOutput(command, detail, true);
+        return;
+      }
+
+      const result: BackendResponse = await response.json();
+      if (result.success) {
+        addToOutput(command, result.output || 'Operacion completada exitosamente', false);
+      } else {
+        const msg = result.error || 'Error al ejecutar la operacion sobre la particion';
+        setDisksError(msg);
+        addToOutput(command, msg, true);
+      }
+      await fetchDisks(activeId);
+    } catch {
+      const msg = 'Error de conexion al operar sobre la particion.';
+      setDisksError(msg);
+      addToOutput(command, msg, true);
+    } finally {
+      setDiskActionKey(null);
+    }
+  }, [addToOutput, ensureSession, fetchDisks, fetchReports, saveSessionId]);
+
   const checkBackendConnection = useCallback(async () => {
     try {
       const response = await fetch(`${BACKEND_URL}/health`);
@@ -265,7 +438,7 @@ const App: React.FC = () => {
         addToOutput('', 'Conectado al backend ExtreamFS', false);
         const sid = await ensureSession(false);
         if (sid) {
-          await fetchReports(sid);
+          await Promise.all([fetchDisks(sid), fetchReports(sid)]);
         }
       } else {
         setIsConnected(false);
@@ -275,7 +448,7 @@ const App: React.FC = () => {
       setIsConnected(false);
       addToOutput('', 'Backend no disponible. Asegúrate de que esté ejecutándose en puerto 8080', true);
     }
-  }, [addToOutput, ensureSession, fetchReports]);
+  }, [addToOutput, ensureSession, fetchDisks, fetchReports]);
 
   useEffect(() => {
     checkBackendConnection();
@@ -369,18 +542,22 @@ const App: React.FC = () => {
             if (/^rep(\s|$)/i.test(command.trim())) {
               await fetchReports(activeSessionId);
             }
+            if (DISK_MUTATING_COMMAND_PATTERN.test(command.trim())) {
+              await fetchDisks(activeSessionId);
+            }
           } else {
             addToOutput(command.trim(), result.error || 'Error desconocido', true);
           }
         } else if (response.status === 401) {
           setOutput(prev => prev.slice(0, -1));
           saveSessionId(null);
+          setDisks([]);
           setReports([]);
           setSelectedReport(null);
           setReportContent('');
           const renewed = await ensureSession(true);
           if (renewed) {
-            await fetchReports(renewed);
+            await Promise.all([fetchDisks(renewed), fetchReports(renewed)]);
           }
           addToOutput(
             command.trim(),
@@ -565,6 +742,189 @@ const App: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Disks Manager Panel */}
+        <section className="panel disks-panel" aria-label="Administrador de discos virtuales">
+          <div className="panel-header">
+            <h2 className="panel-title">
+              Discos Virtuales
+              <span className="reports-count-badge">{disks.length}</span>
+            </h2>
+            <div className="panel-actions">
+              <button
+                className="btn btn-secondary"
+                onClick={() => fetchDisks()}
+                disabled={!isConnected || isLoadingDisks}
+              >
+                {isLoadingDisks ? 'Actualizando...' : 'Actualizar'}
+              </button>
+            </div>
+          </div>
+
+          <div className="disks-body">
+            {disksError && (
+              <div className="reports-error" role="alert">
+                {disksError}
+              </div>
+            )}
+
+            {isLoadingDisks && disks.length === 0 ? (
+              <div className="reports-empty">
+                <p>Cargando discos virtuales...</p>
+              </div>
+            ) : disks.length === 0 ? (
+              <div className="reports-empty">
+                <p>No hay discos virtuales en esta sesion</p>
+                <small>Ejecuta mkdisk para crear un disco virtual y visualizar sus particiones</small>
+              </div>
+            ) : (
+              <div className="disks-grid">
+                {disks.map((disk) => (
+                  <article key={disk.name} className={`disk-card ${disk.corrupted ? 'corrupted' : ''}`}>
+                    <div className="disk-card-header">
+                      <div className="disk-card-title-group">
+                        <h3 className="disk-card-name">{disk.name}</h3>
+                        {!disk.corrupted && (
+                          <span className="report-badge report-badge-type">
+                            Ajuste {disk.fit}
+                          </span>
+                        )}
+                        <span className={`disk-status-badge ${disk.mountedCount > 0 ? 'mounted' : 'idle'}`}>
+                          {disk.mountedCount > 0 ? `${disk.mountedCount} montada(s)` : 'Sin montar'}
+                        </span>
+                      </div>
+
+                      <div className="disk-capacity-summary">
+                        <span>Total: <strong>{formatReportSize(disk.totalSize)}</strong></span>
+                        <span>Ocupado: <strong>{formatReportSize(disk.usedSize)}</strong> ({disk.usedPercentage.toFixed(1)}%)</span>
+                        <span>Libre: <strong>{formatReportSize(disk.freeSize)}</strong></span>
+                      </div>
+                    </div>
+
+                    {disk.corrupted ? (
+                      <div className="reports-error" role="alert">
+                        Disco invalido o corrupto: {disk.error || 'no se pudo leer la estructura MBR'}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="disk-bar" role="img" aria-label={`Distribucion de ${disk.name}`}>
+                          {disk.segments.map((seg, idx) => (
+                            <div
+                              key={`${disk.name}-seg-${idx}`}
+                              className={`disk-bar-segment seg-${seg.type}`}
+                              style={{
+                                flex: `${Math.max(seg.size, 1)} 1 0%`,
+                                minWidth: seg.type === 'mbr' || seg.type === 'ebr' ? '6px' : '2px',
+                              }}
+                              title={`${seg.name} (${seg.type.toUpperCase()}): ${formatReportSize(seg.size)} - ${seg.percentage.toFixed(2)}%`}
+                            >
+                              {seg.percentage >= 8 && (
+                                <span className="disk-bar-label">{seg.name}</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="disk-legend">
+                          <span className="disk-legend-item"><i className="disk-legend-dot seg-mbr" />MBR</span>
+                          <span className="disk-legend-item"><i className="disk-legend-dot seg-primary" />Primaria</span>
+                          <span className="disk-legend-item"><i className="disk-legend-dot seg-extended" />Extendida</span>
+                          <span className="disk-legend-item"><i className="disk-legend-dot seg-ebr" />EBR</span>
+                          <span className="disk-legend-item"><i className="disk-legend-dot seg-logical" />Logica</span>
+                          <span className="disk-legend-item"><i className="disk-legend-dot seg-free" />Libre</span>
+                        </div>
+
+                        {disk.partitions.length === 0 ? (
+                          <div className="disk-no-partitions">
+                            Sin particiones creadas. Usa fdisk para particionar este disco.
+                          </div>
+                        ) : (
+                          <div className="disk-partitions-list">
+                            {disk.partitions.map((part) => {
+                              const actionId = `${disk.name}:${part.name}`;
+                              const isBusy = diskActionKey === actionId || isExecuting;
+                              return (
+                                <div key={`${disk.name}-${part.name}-${part.start}`} className="partition-group">
+                                  <div className="partition-row">
+                                    <div className="partition-main">
+                                      <span className="partition-name">{part.name}</span>
+                                      <span className={`partition-type-badge type-${part.type.toLowerCase()}`}>
+                                        {part.type === 'E' ? 'Extendida' : 'Primaria'}
+                                      </span>
+                                      <span className="partition-meta">
+                                        {formatReportSize(part.size)} ({part.percentage.toFixed(1)}%)
+                                      </span>
+                                      <span className="partition-meta">
+                                        Inicio: {part.start} B
+                                      </span>
+                                      <span className="partition-meta">
+                                        Fit: {part.fit}
+                                      </span>
+                                    </div>
+
+                                    <div className="partition-actions">
+                                      {part.type === 'P' ? (
+                                        <>
+                                          <span className={`partition-mount-badge ${part.mounted ? 'mounted' : 'unmounted'}`}>
+                                            {part.mounted ? `Montada: ${part.mountId}` : 'Sin montar'}
+                                          </span>
+                                          {part.hasSession && (
+                                            <span className="partition-session-badge">
+                                              Sesion activa
+                                            </span>
+                                          )}
+                                          <button
+                                            className={`btn btn-sm ${part.mounted ? 'btn-danger' : 'btn-primary'}`}
+                                            onClick={() => handlePartitionMountToggle(disk.name, part)}
+                                            disabled={!isConnected || isBusy}
+                                          >
+                                            {isBusy ? 'Procesando...' : part.mounted ? 'Desmontar' : 'Montar'}
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <span className="partition-mount-badge unmounted">
+                                          Contenedor ({part.logical ? part.logical.length : 0} logica(s))
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {part.type === 'E' && part.logical && part.logical.length > 0 && (
+                                    <div className="logical-partitions-list">
+                                      {part.logical.map((logical) => (
+                                        <div key={`${disk.name}-${part.name}-${logical.name}-${logical.start}`} className="partition-row logical-row">
+                                          <div className="partition-main">
+                                            <span className="partition-name">{logical.name}</span>
+                                            <span className="partition-type-badge type-l">Logica</span>
+                                            <span className="partition-meta">
+                                              {formatReportSize(logical.size)} ({logical.percentage.toFixed(1)}%)
+                                            </span>
+                                            <span className="partition-meta">
+                                              Inicio: {logical.start} B (EBR: {logical.ebrStart} B)
+                                            </span>
+                                          </div>
+                                          <div className="partition-actions">
+                                            <span className="partition-mount-badge unmounted">
+                                              {logical.status}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
 
         {/* Reports Panel */}
         <section className="panel reports-panel" aria-label="Visor de reportes">

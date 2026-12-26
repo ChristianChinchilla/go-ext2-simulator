@@ -859,6 +859,313 @@ body::before {
   gap: 0.5rem;
 }
 
+/* seccion integrada de discos virtuales */
+.disks-panel {
+  grid-column: 1 / -1;
+  height: auto;
+  max-height: none;
+  min-height: 220px;
+}
+
+.disks-body {
+  padding: 1.25rem;
+  background: var(--primary-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.disks-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.disk-card {
+  background: var(--secondary-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 1.15rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.disk-card.corrupted {
+  border-color: var(--accent-red);
+}
+
+.disk-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.disk-card-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.disk-card-name {
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.disk-status-badge {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+}
+
+.disk-status-badge.mounted {
+  background: rgba(0, 255, 136, 0.16);
+  color: var(--accent-green);
+  border: 1px solid rgba(0, 255, 136, 0.4);
+}
+
+.disk-status-badge.idle {
+  background: rgba(176, 176, 208, 0.12);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.disk-capacity-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.disk-capacity-summary strong {
+  color: var(--text-primary);
+}
+
+.disk-bar {
+  display: flex;
+  width: 100%;
+  height: 36px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  background: #1e293b;
+}
+
+.disk-bar-segment {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0 0.25rem;
+  border-right: 1px solid rgba(10, 10, 15, 0.45);
+  transition: opacity 0.2s ease;
+}
+
+.disk-bar-segment:last-child {
+  border-right: none;
+}
+
+.disk-bar-segment:hover {
+  opacity: 0.9;
+}
+
+.disk-bar-label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+.seg-mbr {
+  background: linear-gradient(135deg, #e74c3c, #c0392b);
+}
+
+.seg-primary {
+  background: linear-gradient(135deg, #27ae60, #1e8449);
+}
+
+.seg-extended {
+  background: linear-gradient(135deg, #f39c12, #d68910);
+}
+
+.seg-ebr {
+  background: linear-gradient(135deg, #f59e0b, #b45309);
+}
+
+.seg-logical {
+  background: linear-gradient(135deg, #00b4d8, #0077b6);
+}
+
+.seg-free {
+  background: #334155;
+}
+
+.disk-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.disk-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.disk-legend-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.disk-no-partitions {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  padding: 0.5rem 0.25rem;
+}
+
+.disk-partitions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.partition-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.partition-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 8px;
+  background: rgba(10, 10, 15, 0.55);
+  border: 1px solid var(--border-color);
+}
+
+.logical-partitions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-left: 1.5rem;
+  border-left: 2px solid rgba(0, 180, 216, 0.4);
+  margin-left: 0.75rem;
+}
+
+.logical-row {
+  background: rgba(0, 119, 182, 0.08);
+  border-color: rgba(0, 180, 216, 0.3);
+}
+
+.partition-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.partition-name {
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.partition-type-badge {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.15rem 0.5rem;
+  border-radius: 6px;
+}
+
+.partition-type-badge.type-p {
+  background: rgba(39, 174, 96, 0.2);
+  color: #6ee7b7;
+  border: 1px solid rgba(39, 174, 96, 0.45);
+}
+
+.partition-type-badge.type-e {
+  background: rgba(243, 156, 18, 0.2);
+  color: #fcd34d;
+  border: 1px solid rgba(243, 156, 18, 0.45);
+}
+
+.partition-type-badge.type-l {
+  background: rgba(0, 180, 216, 0.2);
+  color: #7dd3fc;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+}
+
+.partition-meta {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.partition-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.partition-actions .btn-sm {
+  margin-left: 0;
+}
+
+.partition-mount-badge {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 0.18rem 0.55rem;
+  border-radius: 6px;
+}
+
+.partition-mount-badge.mounted {
+  background: rgba(0, 212, 255, 0.16);
+  color: var(--accent-blue);
+  border: 1px solid rgba(0, 212, 255, 0.4);
+}
+
+.partition-mount-badge.unmounted {
+  background: rgba(128, 128, 160, 0.12);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+}
+
+.partition-session-badge {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.18rem 0.55rem;
+  border-radius: 6px;
+  background: rgba(255, 165, 2, 0.18);
+  color: var(--accent-orange);
+  border: 1px solid rgba(255, 165, 2, 0.45);
+}
+
 /* seccion integrada de reportes */
 .reports-panel {
   grid-column: 1 / -1;
