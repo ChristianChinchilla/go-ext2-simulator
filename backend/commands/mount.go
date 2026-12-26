@@ -39,6 +39,25 @@ func appendMountedPartition(mp MountedPartition) {
 	mountedPartitions = append(mountedPartitions, mp)
 }
 
+func removeMountedPartitionByID(id string) bool {
+	if activeRuntime != nil {
+		for i, mp := range activeRuntime.MountedPartitions {
+			if mp.ID == id {
+				activeRuntime.MountedPartitions = append(activeRuntime.MountedPartitions[:i], activeRuntime.MountedPartitions[i+1:]...)
+				return true
+			}
+		}
+		return false
+	}
+	for i, mp := range mountedPartitions {
+		if mp.ID == id {
+			mountedPartitions = append(mountedPartitions[:i], mountedPartitions[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
 func currentDiskCounters() map[string]int {
 	if activeRuntime != nil {
 		if activeRuntime.DiskCounters == nil {

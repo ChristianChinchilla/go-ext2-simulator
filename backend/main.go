@@ -718,6 +718,20 @@ func executeCommand(w io.Writer, command string, args []string, fullLine string,
 	case "mounted":
 		return commands.RunMounted(w)
 
+	case "unmount":
+		unmountCmd := flag.NewFlagSet("unmount", flag.ContinueOnError)
+		unmountCmd.SetOutput(io.Discard)
+		id := unmountCmd.String("id", "", "ID de la particion montada")
+
+		if err := unmountCmd.Parse(args); err != nil {
+			return err
+		}
+		if *id == "" {
+			return fmt.Errorf("el parametro -id es obligatorio para unmount")
+		}
+
+		return commands.RunUnmount(w, *id)
+
 	case "mkfs":
 		mkfsCmd := flag.NewFlagSet("mkfs", flag.ContinueOnError)
 		mkfsCmd.SetOutput(io.Discard)

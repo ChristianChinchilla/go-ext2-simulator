@@ -882,3 +882,65 @@ func TestHTTPConcurrentMultiSessionIsolation(t *testing.T) {
 		t.Fatal(msg)
 	}
 }
+
+func TestHTTPUnmountRespectsActiveSessionAndWorkspaceIsolation(t *testing.T) {
+	baseDir := t.TempDir()
+	wm, err := NewWorkspaceManager(WorkspaceManagerConfig{
+		BaseDir:            baseDir,
+		MaxActiveSessions:  10,
+		MaxDisksPerSession: 5,
+		MaxStorageBytes:    20 * 1024 * 1024,
+		SessionTTL:         10 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("error creando WorkspaceManager: %v", err)
+	}
+	t.Cleanup(wm.CloseAll)
+
+	mux := newHTTPMuxWithManager(wm)
+	sidA := createTestSessionOnMux(t, mux)
+	sidB := createTestSessionOnMux(t, mux)
+
+	setupCmds := []string{
+		"mkdisk -size=2 -unit=M -fit=FF",
+		"fdisk -size=1 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=Part1",
+		"mount -diskName=VDIC-A -name=Part1",
+		"mkfs -id=271A -type=full",
+		"login -user=root -pass=123 -id=271A",
+	}
+	for _, cmd := range setupCmds {
+		if resp := execHTTPCommandInSession(t, mux, sidA, cmd); !resp.Success {
+			t.Fatalf("setup sesion A fallo en %q: %+v", cmd, resp)
+		}
+		if resp := execHTTPCommandInSession(t, mux, sidB, cmd); !resp.Success {
+			t.Fatalf("setup sesion B fallo en %q: %+v", cmd, resp)
+		}
+	}
+
+	// sesion A no puede desmontar mientras tenga sesion activa
+	blockedA := execHTTPCommandInSession(t, mux, sidA, "unmount -id=271A")
+	if blockedA.Success || !strings.Contains(blockedA.Error, "logout") {
+		t.Fatalf("unmount con sesion activa en A debio fallar pidiendo logout: %+v", blockedA)
+	}
+
+	// tras logout en A, unmount desmonta 271A en A sin afectar a B
+	if resp := execHTTPCommandInSession(t, mux, sidA, "logout"); !resp.Success {
+		t.Fatalf("logout en A fallo: %+v", resp)
+	}
+	if resp := execHTTPCommandInSession(t, mux, sidA, "unmount -id=271A"); !resp.Success {
+		t.Fatalf("unmount en A tras logout fallo: %+v", resp)
+	}
+	mountedA := execHTTPCommandInSession(t, mux, sidA, "mounted")
+	if !mountedA.Success || !strings.Contains(mountedA.Output, "No hay particiones montadas") {
+		t.Fatalf("sesion A aun reporta particiones montadas tras unmount: %+v", mountedA)
+	}
+
+	// sesion B debe mantener intacta su particion montada 271A y su sesion root
+	mountedB := execHTTPCommandInSession(t, mux, sidB, "mounted")
+	if !mountedB.Success || !strings.Contains(mountedB.Output, "ID: 271A") {
+		t.Fatalf("unmount en sesion A afecto el montaje de sesion B: %+v", mountedB)
+	}
+	if resp := execHTTPCommandInSession(t, mux, sidB, "mkfile -path=/okB.txt -size=5"); !resp.Success {
+		t.Fatalf("sesion B debio seguir operativa tras unmount en sesion A: %+v", resp)
+	}
+}
