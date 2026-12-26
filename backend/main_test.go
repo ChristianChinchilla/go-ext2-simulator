@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -108,7 +107,7 @@ func TestHTTPExecuteErrorResponsesForAllCommands(t *testing.T) {
 	}
 
 	// errores de negocio antes de crear disco/sesion
-	repPath := filepath.Join(t.TempDir(), "out.html")
+	repPath := "out.html"
 	failingBeforeSetup := []string{
 		"",
 		"   ",

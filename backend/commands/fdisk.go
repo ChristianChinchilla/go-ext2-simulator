@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -73,11 +72,12 @@ func RunFdisk(w io.Writer, size int64, unit string, diskName string, tipo string
 			return err
 		}
 
-		if !strings.HasSuffix(strings.ToLower(diskName), ".mia") {
-			diskName += ".mia"
+		safeDiskName, fullPath, err := resolveSafeDiskPath(diskName)
+		if err != nil {
+			outPrintf("Error: %v\n", err)
+			return err
 		}
-
-		fullPath := filepath.Join(DisksDirectory, diskName)
+		diskName = safeDiskName
 
 		//verificar que el archivo existe
 		if _, err := os.Stat(fullPath); os.IsNotExist(err) {

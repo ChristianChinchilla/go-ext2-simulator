@@ -223,34 +223,41 @@ func RunRep(w io.Writer, name string, path string, id string, pathFileLs string)
 			return err
 		}
 
-		dir := filepath.Dir(path)
+		safeReportPath, _, err := resolveSafeReportPath(path)
+		if err != nil {
+			errMsg := fmt.Errorf("ruta de reporte no autorizada: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+
+		dir := filepath.Dir(safeReportPath)
 		if err := os.MkdirAll(dir, 0755); err != nil {
-			errMsg := fmt.Errorf("error al crear directorio: %v", err)
+			errMsg := fmt.Errorf("error al crear directorio de reportes: %v", err)
 			outPrintf("Error: %v\n", errMsg)
 			return errMsg
 		}
 
 		switch name {
 		case "mbr":
-			return generateMBRReport(mountedPartition.Path, path)
+			return generateMBRReport(mountedPartition.Path, safeReportPath)
 		case "disk":
-			return generateDiskReport(mountedPartition.Path, path)
+			return generateDiskReport(mountedPartition.Path, safeReportPath)
 		case "inode":
-			return generateInodeReport(mountedPartition, path)
+			return generateInodeReport(mountedPartition, safeReportPath)
 		case "block":
-			return generateBlockReport(mountedPartition, path)
+			return generateBlockReport(mountedPartition, safeReportPath)
 		case "bm_inode":
-			return generateBitmapInodeReport(mountedPartition, path)
+			return generateBitmapInodeReport(mountedPartition, safeReportPath)
 		case "bm_block":
-			return generateBitmapBlockReport(mountedPartition, path)
+			return generateBitmapBlockReport(mountedPartition, safeReportPath)
 		case "tree":
-			return generateTreeReport(mountedPartition, path)
+			return generateTreeReport(mountedPartition, safeReportPath)
 		case "sb":
-			return generateSuperBlockReport(mountedPartition, path)
+			return generateSuperBlockReport(mountedPartition, safeReportPath)
 		case "file":
-			return generateFileReport(mountedPartition, path, pathFileLs)
+			return generateFileReport(mountedPartition, safeReportPath, pathFileLs)
 		case "ls":
-			return generateLsReport(mountedPartition, path, pathFileLs)
+			return generateLsReport(mountedPartition, safeReportPath, pathFileLs)
 		default:
 			return fmt.Errorf("tipo de reporte '%s' no soportado", name)
 		}
@@ -598,7 +605,7 @@ func generateBitmapInodeReport(partition *MountedPartition, outputPath string) e
 		return errMsg
 	}
 
-	outPrintf("Reporte BITMAP_INODE generado: %s\n", outputPath)
+	outPrintf("Reporte BITMAP_INODE generado: %s\n", relativeReportDisplayPath(outputPath))
 	return nil
 }
 
@@ -661,7 +668,7 @@ func generateBitmapBlockReport(partition *MountedPartition, outputPath string) e
 		return errMsg
 	}
 
-	outPrintf("Reporte BITMAP_BLOCK generado: %s\n", outputPath)
+	outPrintf("Reporte BITMAP_BLOCK generado: %s\n", relativeReportDisplayPath(outputPath))
 	return nil
 }
 
@@ -785,7 +792,7 @@ func generateFileReport(partition *MountedPartition, outputPath string, filePath
 		return errMsg
 	}
 
-	outPrintf("Reporte FILE generado: %s\n", outputPath)
+	outPrintf("Reporte FILE generado: %s\n", relativeReportDisplayPath(outputPath))
 	return nil
 }
 
@@ -895,9 +902,18 @@ func generateHTMLReport(htmlContent string, outputPath string, reportType string
 		return errMsg
 	}
 
-	outPrintf("Reporte %s generado: %s\n", reportType, outputPath)
-	outPrintf("Abre en tu navegador: file://%s\n", outputPath)
+	outPrintf("Reporte %s generado: %s\n", reportType, relativeReportDisplayPath(outputPath))
 	return nil
+}
+
+func relativeReportDisplayPath(outputPath string) string {
+	baseAbs, err := filepath.Abs(ReportsDirectory)
+	if err == nil {
+		if rel, relErr := filepath.Rel(baseAbs, outputPath); relErr == nil && !strings.HasPrefix(rel, "..") {
+			return filepath.ToSlash(filepath.Join("reports", rel))
+		}
+	}
+	return filepath.Base(outputPath)
 }
 
 func generateMBRHTML(mbr structs.MBR, diskPath string) string {

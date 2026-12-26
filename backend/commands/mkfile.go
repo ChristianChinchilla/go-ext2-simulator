@@ -435,12 +435,23 @@ func checkWritePermission(file *os.File, superblock *structs.SuperBloque, dirIno
 	return hasWritePermission, nil
 }
 
-// generar contenido del archivo
+// generar contenido del archivo restringiendo -cont al directorio autorizado ./content
 func generateFileContent(size int, contentFile string) (string, error) {
 	if contentFile != "" {
-		content, err := os.ReadFile(contentFile)
+		safePath, displayPath, err := resolveSafeContentPath(contentFile)
 		if err != nil {
-			return "", fmt.Errorf("no se pudo leer el archivo '%s': %v", contentFile, err)
+			return "", fmt.Errorf("ruta -cont no autorizada: %v", err)
+		}
+		info, err := os.Stat(safePath)
+		if err != nil {
+			return "", fmt.Errorf("no se pudo inspeccionar '%s': %v", displayPath, err)
+		}
+		if info.Size() > maxContentBytes {
+			return "", fmt.Errorf("el archivo de contenido excede el limite permitido (%d bytes)", maxContentBytes)
+		}
+		content, err := os.ReadFile(safePath)
+		if err != nil {
+			return "", fmt.Errorf("no se pudo leer el archivo '%s'", displayPath)
 		}
 		return string(content), nil
 	}

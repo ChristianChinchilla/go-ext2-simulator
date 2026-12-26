@@ -2,7 +2,6 @@ package commands
 
 import (
 	"bytes"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -90,8 +89,8 @@ func TestCommandsWriteToCustomWriterAndReturnErrors(t *testing.T) {
 		t.Fatalf("RunCat debio retornar error para archivo inexistente")
 	}
 
-	// rep valido e invalido
-	repPath := filepath.Join(t.TempDir(), "sb.html")
+	// rep valido e invalido dentro del directorio autorizado ./reports
+	repPath := "sb.html"
 	buf.Reset()
 	if err := RunRep(&buf, "sb", repPath, "271A", ""); err != nil {
 		t.Fatalf("RunRep sb fallo: %v", err)

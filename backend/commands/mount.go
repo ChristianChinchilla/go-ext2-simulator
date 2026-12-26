@@ -34,13 +34,12 @@ func RunMount(w io.Writer, diskName string, name string) error {
 			outPrintf("Error: %v.\n", err)
 			return err
 		}
-		//asegurar que el nombre tiene extension .mia
-		if !strings.HasSuffix(strings.ToLower(diskName), ".mia") {
-			diskName += ".mia"
+		safeDiskName, fullPath, err := resolveSafeDiskPath(diskName)
+		if err != nil {
+			outPrintf("Error: %v\n", err)
+			return err
 		}
-
-		//buscar el disco dentro del directorio de discos
-		fullPath := filepath.Join(DisksDirectory, diskName)
+		diskName = safeDiskName
 
 		//verificar que el archivo existe
 		if _, err := os.Stat(fullPath); os.IsNotExist(err) {

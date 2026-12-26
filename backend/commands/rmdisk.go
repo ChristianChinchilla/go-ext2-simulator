@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -18,13 +17,12 @@ func ExecuteRmdiskWithResult(diskName string) error {
 
 func RunRmdisk(w io.Writer, diskName string) error {
 	return WithOutputWriter(w, func() error {
-		//asegurar que el nombre tenga la extension .mia
-		if !strings.HasSuffix(strings.ToLower(diskName), ".mia") {
-			diskName += ".mia"
+		safeDiskName, fullPath, err := resolveSafeDiskPath(diskName)
+		if err != nil {
+			outPrintf("Error: %v\n", err)
+			return err
 		}
-
-		//construir la ruta completa usando el directorio de discos
-		fullPath := filepath.Join(DisksDirectory, diskName)
+		diskName = safeDiskName
 
 		//verificar que el archivo existe antes de eliminarlo
 		if _, err := os.Stat(fullPath); os.IsNotExist(err) {
