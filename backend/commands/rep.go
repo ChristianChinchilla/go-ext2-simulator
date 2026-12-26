@@ -57,7 +57,64 @@ func formatBytes(bytes int64) string {
 	return fmt.Sprintf("%.2f %s", float64(bytes)/float64(div), units[exp])
 }
 
-func calculateDiskStructure(mbr structs.MBR, totalSize int64) []DiskSegment {
+type ebrRecord struct {
+	Pos int64
+	EBR structs.EBR
+}
+
+func readEBRRecords(diskPath string, extendedPartition structs.Partition) []ebrRecord {
+	var records []ebrRecord
+	if diskPath == "" {
+		return records
+	}
+
+	file, err := os.Open(diskPath)
+	if err != nil {
+		return records
+	}
+	defer file.Close()
+
+	extStart := extendedPartition.Part_start
+	extEnd := extendedPartition.Part_start + extendedPartition.Part_s
+	currentPos := extStart
+	visited := make(map[int64]bool)
+
+	for currentPos >= extStart && currentPos < extEnd && !visited[currentPos] {
+		visited[currentPos] = true
+		if _, err := file.Seek(currentPos, 0); err != nil {
+			break
+		}
+
+		var ebr structs.EBR
+		if err := binary.Read(file, binary.LittleEndian, &ebr); err != nil {
+			break
+		}
+
+		if ebr.PartMount != 0 && ebr.PartS > 0 && ebr.PartStart >= currentPos && ebr.PartStart+ebr.PartS <= extEnd {
+			records = append(records, ebrRecord{Pos: currentPos, EBR: ebr})
+		}
+
+		if ebr.PartNext <= 0 || ebr.PartNext == -1 {
+			break
+		}
+		currentPos = ebr.PartNext
+		if len(records) >= 64 {
+			break
+		}
+	}
+
+	for i := 0; i < len(records)-1; i++ {
+		for j := i + 1; j < len(records); j++ {
+			if records[i].Pos > records[j].Pos {
+				records[i], records[j] = records[j], records[i]
+			}
+		}
+	}
+
+	return records
+}
+
+func calculateDiskStructure(mbr structs.MBR, totalSize int64, diskPath string) []DiskSegment {
 	var segments []DiskSegment
 	currentPos := int64(0)
 
@@ -115,23 +172,10 @@ func calculateDiskStructure(mbr structs.MBR, totalSize int64) []DiskSegment {
 			})
 		}
 
-		//partición actual
-		name := strings.TrimSpace(string(partition.Part_name[:]))
+		//particion actual
+		name := strings.TrimSpace(strings.TrimRight(string(partition.Part_name[:]), "\x00"))
 		if name == "" {
 			name = "Sin nombre"
-		}
-
-		var segmentType, label, cssClass, legendClass string
-		if partition.Part_type == 'E' || partition.Part_type == 'e' {
-			segmentType = "Extendida"
-			label = "Extendida"
-			cssClass = "segment-extended"
-			legendClass = "legend-extended"
-		} else {
-			segmentType = "Primaria"
-			label = "Primaria"
-			cssClass = "segment-primary"
-			legendClass = "legend-primary"
 		}
 
 		status := "Activa"
@@ -139,24 +183,129 @@ func calculateDiskStructure(mbr structs.MBR, totalSize int64) []DiskSegment {
 			status = "Inactiva"
 		}
 
-		segments = append(segments, DiskSegment{
-			Type:        segmentType,
-			Name:        name,
-			Label:       label,
-			Details:     formatBytes(partition.Part_s),
-			Tooltip:     fmt.Sprintf("%s: %s - %s", segmentType, name, formatBytes(partition.Part_s)),
-			StartBytes:  partition.Part_start,
-			SizeBytes:   partition.Part_s,
-			StartStr:    fmt.Sprintf("%d", partition.Part_start),
-			SizeStr:     formatBytes(partition.Part_s),
-			Percentage:  float64(partition.Part_s) / float64(totalSize) * 100,
-			CSSClass:    cssClass,
-			LegendClass: legendClass,
-			Status:      status,
-		})
-
-		//si es particion extendida, agregar particiones logicas
 		if partition.Part_type == 'E' || partition.Part_type == 'e' {
+			ebrRecords := readEBRRecords(diskPath, partition)
+			if len(ebrRecords) == 0 {
+				segments = append(segments, DiskSegment{
+					Type:        "Extendida",
+					Name:        name,
+					Label:       "Extendida",
+					Details:     formatBytes(partition.Part_s),
+					Tooltip:     fmt.Sprintf("Extendida: %s - %s", name, formatBytes(partition.Part_s)),
+					StartBytes:  partition.Part_start,
+					SizeBytes:   partition.Part_s,
+					StartStr:    fmt.Sprintf("%d", partition.Part_start),
+					SizeStr:     formatBytes(partition.Part_s),
+					Percentage:  float64(partition.Part_s) / float64(totalSize) * 100,
+					CSSClass:    "segment-extended",
+					LegendClass: "legend-extended",
+					Status:      status,
+				})
+			} else {
+				extCursor := partition.Part_start
+				extEnd := partition.Part_start + partition.Part_s
+
+				for _, rec := range ebrRecords {
+					if rec.Pos > extCursor {
+						gapSize := rec.Pos - extCursor
+						segments = append(segments, DiskSegment{
+							Type:        "Libre (Extendida)",
+							Name:        "Espacio Libre",
+							Label:       "Libre",
+							Details:     formatBytes(gapSize),
+							Tooltip:     fmt.Sprintf("Espacio libre en %s: %s", name, formatBytes(gapSize)),
+							StartBytes:  extCursor,
+							SizeBytes:   gapSize,
+							StartStr:    fmt.Sprintf("%d", extCursor),
+							SizeStr:     formatBytes(gapSize),
+							Percentage:  float64(gapSize) / float64(totalSize) * 100,
+							CSSClass:    "segment-free",
+							LegendClass: "legend-free",
+							Status:      "Disponible",
+						})
+					}
+
+					ebrHeaderSize := rec.EBR.PartStart - rec.Pos
+					if ebrHeaderSize > 0 {
+						segments = append(segments, DiskSegment{
+							Type:        "EBR",
+							Name:        fmt.Sprintf("EBR (%s)", name),
+							Label:       "EBR",
+							Details:     formatBytes(ebrHeaderSize),
+							Tooltip:     fmt.Sprintf("EBR en %s - %s", name, formatBytes(ebrHeaderSize)),
+							StartBytes:  rec.Pos,
+							SizeBytes:   ebrHeaderSize,
+							StartStr:    fmt.Sprintf("%d", rec.Pos),
+							SizeStr:     formatBytes(ebrHeaderSize),
+							Percentage:  float64(ebrHeaderSize) / float64(totalSize) * 100,
+							CSSClass:    "segment-extended",
+							LegendClass: "legend-extended",
+							Status:      "Sistema",
+						})
+					}
+
+					logicalName := strings.TrimSpace(strings.TrimRight(string(rec.EBR.PartName[:]), "\x00"))
+					if logicalName == "" {
+						logicalName = "Sin nombre"
+					}
+					logicalStatus := "Activa"
+					if rec.EBR.PartMount == '0' {
+						logicalStatus = "Inactiva"
+					}
+					segments = append(segments, DiskSegment{
+						Type:        "Logica",
+						Name:        logicalName,
+						Label:       fmt.Sprintf("Logica: %s", logicalName),
+						Details:     fmt.Sprintf("%s - %s", logicalName, formatBytes(rec.EBR.PartS)),
+						Tooltip:     fmt.Sprintf("Logica (en %s): %s - %s", name, logicalName, formatBytes(rec.EBR.PartS)),
+						StartBytes:  rec.EBR.PartStart,
+						SizeBytes:   rec.EBR.PartS,
+						StartStr:    fmt.Sprintf("%d", rec.EBR.PartStart),
+						SizeStr:     formatBytes(rec.EBR.PartS),
+						Percentage:  float64(rec.EBR.PartS) / float64(totalSize) * 100,
+						CSSClass:    "segment-logical",
+						LegendClass: "legend-logical",
+						Status:      logicalStatus,
+					})
+
+					extCursor = rec.EBR.PartStart + rec.EBR.PartS
+				}
+
+				if extCursor < extEnd {
+					freeExtSize := extEnd - extCursor
+					segments = append(segments, DiskSegment{
+						Type:        "Libre (Extendida)",
+						Name:        "Espacio Libre",
+						Label:       "Libre",
+						Details:     formatBytes(freeExtSize),
+						Tooltip:     fmt.Sprintf("Espacio libre en %s: %s", name, formatBytes(freeExtSize)),
+						StartBytes:  extCursor,
+						SizeBytes:   freeExtSize,
+						StartStr:    fmt.Sprintf("%d", extCursor),
+						SizeStr:     formatBytes(freeExtSize),
+						Percentage:  float64(freeExtSize) / float64(totalSize) * 100,
+						CSSClass:    "segment-free",
+						LegendClass: "legend-free",
+						Status:      "Disponible",
+					})
+				}
+			}
+		} else {
+			segments = append(segments, DiskSegment{
+				Type:        "Primaria",
+				Name:        name,
+				Label:       "Primaria",
+				Details:     formatBytes(partition.Part_s),
+				Tooltip:     fmt.Sprintf("Primaria: %s - %s", name, formatBytes(partition.Part_s)),
+				StartBytes:  partition.Part_start,
+				SizeBytes:   partition.Part_s,
+				StartStr:    fmt.Sprintf("%d", partition.Part_start),
+				SizeStr:     formatBytes(partition.Part_s),
+				Percentage:  float64(partition.Part_s) / float64(totalSize) * 100,
+				CSSClass:    "segment-primary",
+				LegendClass: "legend-primary",
+				Status:      status,
+			})
 		}
 
 		currentPos = partition.Part_start + partition.Part_s
@@ -783,8 +932,12 @@ func generateFileReport(partition *MountedPartition, outputPath string, filePath
 		return errMsg
 	}
 
-	//generar contenido del archivo
-	txtContent := generateFileTxt(file, superblock, filePath, partition.Name)
+	//generar contenido del archivo retornando error real si no existe
+	txtContent, err := generateFileTxt(file, superblock, filePath, partition.Name)
+	if err != nil {
+		outPrintf("Error: %v\n", err)
+		return err
+	}
 
 	//asegurar extension .txt
 	if !strings.HasSuffix(strings.ToLower(outputPath), ".txt") {
@@ -1671,7 +1824,7 @@ func generateDiskHTML(mbr structs.MBR, diskPath string, fileInfo os.FileInfo) st
             <p class="subtitle">Estructura del Disco - ExtreamFS </p>
         </div>`)
 
-	diskStructure := calculateDiskStructure(mbr, fileInfo.Size())
+	diskStructure := calculateDiskStructure(mbr, fileInfo.Size(), diskPath)
 
 	html.WriteString(`
         <div class="disk-container animation-slide">
@@ -4160,7 +4313,12 @@ func formatSuperBlockTimestamp(timestamp int64) string {
 }
 
 // contenido del reporte de archivo en formato texto
-func generateFileTxt(file *os.File, superblock structs.SuperBloque, filePath, partitionName string) string {
+func generateFileTxt(file *os.File, superblock structs.SuperBloque, filePath, partitionName string) (string, error) {
+	fileContent, fileInfo, err := findAndReadFile(file, superblock, filePath)
+	if err != nil {
+		return "", fmt.Errorf("no se pudo generar reporte file para '%s': %v", filePath, err)
+	}
+
 	var content strings.Builder
 
 	//encabezado del reporte
@@ -4172,25 +4330,6 @@ func generateFileTxt(file *os.File, superblock structs.SuperBloque, filePath, pa
 	content.WriteString(fmt.Sprintf("Archivo solicitado: %s\n", filePath))
 	content.WriteString(fmt.Sprintf("Fecha: %s\n", time.Now().Format("2006-01-02 15:04:05")))
 	content.WriteString("==================================================\n\n")
-
-	fileContent, fileInfo, err := findAndReadFile(file, superblock, filePath)
-
-	if err != nil {
-		content.WriteString(fmt.Sprintf("ERROR: %v\n\n", err))
-		content.WriteString("==================================================\n")
-		content.WriteString("           INFORMACIÓN DE DEBUG\n")
-		content.WriteString("==================================================\n")
-		content.WriteString("Intentando listar contenido del directorio raíz...\n\n")
-
-		//mostrar contenido del directorio para debug
-		debugContent := listRootDirectory(file, superblock)
-		content.WriteString(debugContent)
-
-		content.WriteString("\n==================================================\n")
-		content.WriteString("              FIN DEL REPORTE\n")
-		content.WriteString("==================================================\n")
-		return content.String()
-	}
 
 	//mostrar información del archivo encontrado
 	content.WriteString("ARCHIVO ENCONTRADO\n")
@@ -4233,7 +4372,7 @@ func generateFileTxt(file *os.File, superblock structs.SuperBloque, filePath, pa
 	content.WriteString(fmt.Sprintf("Archivo: %s\n", filePath))
 	content.WriteString("==================================================\n")
 
-	return content.String()
+	return content.String(), nil
 }
 
 // estructura para información del archivo
@@ -4314,7 +4453,7 @@ func findAndReadFile(file *os.File, superblock structs.SuperBloque, targetPath s
 				realType = int64(foundInode.I_type)
 			}
 
-			isDirectory := (realType == 0 || foundInode.I_s == 96)
+			isDirectory := (realType == 0)
 			if isDirectory {
 				return "", nil, fmt.Errorf("'%s' es un directorio, no un archivo", targetPath)
 			}
