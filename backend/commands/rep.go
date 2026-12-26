@@ -604,8 +604,8 @@ func generateBitmapInodeReport(partition *MountedPartition, outputPath string) e
 		outputPath = strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".txt"
 	}
 
-	//escribir archivo de texto
-	if err := os.WriteFile(outputPath, []byte(txtContent), 0644); err != nil {
+	//escribir archivo de texto validando limite de almacenamiento
+	if err := writeReportBytesWithLimit(outputPath, []byte(txtContent)); err != nil {
 		errMsg := fmt.Errorf("error al escribir archivo TXT: %v", err)
 		outPrintf("Error: %v\n", errMsg)
 		return errMsg
@@ -668,7 +668,7 @@ func generateBitmapBlockReport(partition *MountedPartition, outputPath string) e
 		outputPath = strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".txt"
 	}
 
-	if err := os.WriteFile(outputPath, []byte(txtContent), 0644); err != nil {
+	if err := writeReportBytesWithLimit(outputPath, []byte(txtContent)); err != nil {
 		errMsg := fmt.Errorf("error al escribir archivo TXT: %v", err)
 		outPrintf("Error: %v\n", errMsg)
 		return errMsg
@@ -791,8 +791,8 @@ func generateFileReport(partition *MountedPartition, outputPath string, filePath
 		outputPath = strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".txt"
 	}
 
-	//escribir archivo de texto
-	if err := os.WriteFile(outputPath, []byte(txtContent), 0644); err != nil {
+	//escribir archivo de texto validando limite de almacenamiento
+	if err := writeReportBytesWithLimit(outputPath, []byte(txtContent)); err != nil {
 		errMsg := fmt.Errorf("error al escribir archivo TXT: %v", err)
 		outPrintf("Error: %v\n", errMsg)
 		return errMsg
@@ -894,6 +894,17 @@ func readEBRs(diskPath string, extendedPartition structs.Partition) []structs.EB
 	return ebrs
 }
 
+// escribe un reporte respetando el limite de almacenamiento del workspace activo
+func writeReportBytesWithLimit(outputPath string, data []byte) error {
+	if err := ValidateWorkspaceStorageForAdditionalBytes(int64(len(data)), outputPath); err != nil {
+		return err
+	}
+	if err := os.WriteFile(outputPath, data, 0644); err != nil {
+		return fmt.Errorf("no se pudo escribir el reporte '%s'", filepath.Base(outputPath))
+	}
+	return nil
+}
+
 // genera el archivo HTML con estilos modernos
 func generateHTMLReport(htmlContent string, outputPath string, reportType string) error {
 	// Asegurar extension .html
@@ -901,8 +912,8 @@ func generateHTMLReport(htmlContent string, outputPath string, reportType string
 		outputPath = strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".html"
 	}
 
-	//escribir contenido HTML
-	if err := os.WriteFile(outputPath, []byte(htmlContent), 0644); err != nil {
+	//escribir contenido HTML validando limite de almacenamiento
+	if err := writeReportBytesWithLimit(outputPath, []byte(htmlContent)); err != nil {
 		errMsg := fmt.Errorf("error al escribir archivo HTML: %v", err)
 		outPrintf("Error: %v\n", errMsg)
 		return errMsg

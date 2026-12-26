@@ -58,6 +58,16 @@ func RunMkdisk(w io.Writer, size int, unit string, fit string) error {
 			return err
 		}
 
+		//validar limites del espacio de trabajo antes de crear el disco
+		if err := ValidateWorkspaceDiskLimit(); err != nil {
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
+		if err := ValidateWorkspaceStorageForAdditionalBytes(diskSize, ""); err != nil {
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
+
 		//generar nombre automatico del disco dentro del directorio activo
 		disksDir := activeDisksDir()
 		diskName, err := generateNextDiskName()

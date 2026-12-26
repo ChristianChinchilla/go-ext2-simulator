@@ -96,10 +96,15 @@ func newHTTPMux() *http.ServeMux {
 
 // servidor HTTP para el frontend (vinculado exclusivamente a localhost)
 func startHTTPServer(port string) {
-	wm, err := NewWorkspaceManager(loadWorkspaceManagerConfigFromEnv())
+	cfg := loadWorkspaceManagerConfigFromEnv()
+	wm, err := NewWorkspaceManager(cfg)
 	if err != nil {
 		log.Fatalf("error inicializando espacios de trabajo: %v", err)
 	}
+
+	stopReaper := make(chan struct{})
+	defer close(stopReaper)
+	wm.StartReaper(stopReaper)
 
 	addr := "127.0.0.1:" + port
 	server := &http.Server{
@@ -113,6 +118,8 @@ func startHTTPServer(port string) {
 
 	fmt.Printf("Servidor ExtreamFS iniciado en http://localhost:%s\n", port)
 	fmt.Printf("Origenes CORS permitidos: %s\n", strings.Join(getAllowedOrigins(), ", "))
+	fmt.Printf("Limites de sesiones: max=%d, discos=%d, almacenamiento=%d bytes, ttl=%s\n",
+		cfg.MaxActiveSessions, cfg.MaxDisksPerSession, cfg.MaxStorageBytes, cfg.SessionTTL)
 	fmt.Println("Esperando comandos desde el frontend...")
 
 	log.Fatal(server.ListenAndServe())
