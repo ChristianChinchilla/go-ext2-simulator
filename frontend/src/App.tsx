@@ -23,12 +23,41 @@ interface SessionApiResponse {
   error?: string;
 }
 
+interface ReportItem {
+  id: string;
+  name: string;
+  type: string;
+  format: 'html' | 'txt' | string;
+  displayPath: string;
+  sizeBytes: number;
+  updatedAt: string;
+}
+
+interface ReportsListResponse {
+  success: boolean;
+  reports?: ReportItem[];
+  error?: string;
+}
+
+const formatReportSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
+
 const App: React.FC = () => {
   const [commands, setCommands] = useState<string>('');
   const [output, setOutput] = useState<CommandResult[]>([]);
   const [isExecuting, setIsExecuting] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
+  const [reports, setReports] = useState<ReportItem[]>([]);
+  const [isLoadingReports, setIsLoadingReports] = useState(false);
+  const [reportsError, setReportsError] = useState<string | null>(null);
+  const [selectedReport, setSelectedReport] = useState<ReportItem | null>(null);
+  const [reportContent, setReportContent] = useState<string>('');
+  const [isLoadingContent, setIsLoadingContent] = useState(false);
+  const [contentError, setContentError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -91,13 +120,153 @@ const App: React.FC = () => {
     }
   }, [addToOutput, saveSessionId]);
 
+  const fetchReports = useCallback(async (overrideSessionId?: string) => {
+    const activeId = overrideSessionId || sessionIdRef.current;
+    if (!activeId) {
+      setReports([]);
+      return;
+    }
+
+    setIsLoadingReports(true);
+    setReportsError(null);
+    try {
+      const response = await fetch(`${BACKEND_URL}/reports`, {
+        method: 'GET',
+        headers: {
+          'X-Session-ID': activeId,
+        },
+      });
+      if (response.status === 401) {
+        saveSessionId(null);
+        setReports([]);
+        setSelectedReport(null);
+        setReportContent('');
+        setReportsError('La sesion expiro al consultar los reportes.');
+        return;
+      }
+      const data: ReportsListResponse = await response.json();
+      if (response.ok && data.success) {
+        const list = Array.isArray(data.reports) ? data.reports : [];
+        setReports(list);
+        setSelectedReport(prev => {
+          if (!prev) return null;
+          return list.find(item => item.id === prev.id) || null;
+        });
+      } else {
+        setReportsError(data.error || 'No se pudo obtener el listado de reportes.');
+      }
+    } catch {
+      setReportsError('Error de conexion al consultar los reportes.');
+    } finally {
+      setIsLoadingReports(false);
+    }
+  }, [saveSessionId]);
+
+  const handleViewReport = useCallback(async (report: ReportItem) => {
+    const activeId = sessionIdRef.current || await ensureSession(false);
+    if (!activeId) {
+      setContentError('No hay una sesion valida para consultar este reporte.');
+      return;
+    }
+
+    setSelectedReport(report);
+    setIsLoadingContent(true);
+    setContentError(null);
+    setReportContent('');
+
+    try {
+      const response = await fetch(`${BACKEND_URL}/reports/${encodeURIComponent(report.id)}`, {
+        method: 'GET',
+        headers: {
+          'X-Session-ID': activeId,
+        },
+      });
+
+      if (response.status === 401) {
+        saveSessionId(null);
+        setContentError('La sesion expiro. Recarga o ejecuta un comando para iniciar una nueva sesion.');
+        return;
+      }
+
+      if (!response.ok) {
+        let detail = `Error HTTP ${response.status}`;
+        try {
+          const errData: BackendResponse = await response.json();
+          if (errData.error) detail = errData.error;
+        } catch {
+          // conservar detalle generico si la respuesta no es JSON
+        }
+        setContentError(detail);
+        return;
+      }
+
+      const text = await response.text();
+      setReportContent(text);
+    } catch {
+      setContentError('No se pudo cargar el contenido del reporte.');
+    } finally {
+      setIsLoadingContent(false);
+    }
+  }, [ensureSession, saveSessionId]);
+
+  const handleDownloadReport = useCallback(async (report: ReportItem) => {
+    const activeId = sessionIdRef.current || await ensureSession(false);
+    if (!activeId) {
+      setReportsError('No hay una sesion valida para descargar este reporte.');
+      return;
+    }
+
+    setReportsError(null);
+    try {
+      const response = await fetch(`${BACKEND_URL}/reports/${encodeURIComponent(report.id)}/download`, {
+        method: 'GET',
+        headers: {
+          'X-Session-ID': activeId,
+        },
+      });
+
+      if (response.status === 401) {
+        saveSessionId(null);
+        setReportsError('La sesion expiro al intentar descargar el reporte.');
+        return;
+      }
+
+      if (!response.ok) {
+        let detail = `Error HTTP ${response.status}`;
+        try {
+          const errData: BackendResponse = await response.json();
+          if (errData.error) detail = errData.error;
+        } catch {
+          // conservar detalle generico si la respuesta no es JSON
+        }
+        setReportsError(detail);
+        return;
+      }
+
+      const blob = await response.blob();
+      const objectUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = report.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(objectUrl);
+    } catch {
+      setReportsError('Error de conexion al descargar el reporte.');
+    }
+  }, [ensureSession, saveSessionId]);
+
   const checkBackendConnection = useCallback(async () => {
     try {
       const response = await fetch(`${BACKEND_URL}/health`);
       if (response.ok) {
         setIsConnected(true);
         addToOutput('', 'Conectado al backend ExtreamFS', false);
-        await ensureSession(false);
+        const sid = await ensureSession(false);
+        if (sid) {
+          await fetchReports(sid);
+        }
       } else {
         setIsConnected(false);
         addToOutput('', 'Error de conexión con el backend', true);
@@ -106,7 +275,7 @@ const App: React.FC = () => {
       setIsConnected(false);
       addToOutput('', 'Backend no disponible. Asegúrate de que esté ejecutándose en puerto 8080', true);
     }
-  }, [addToOutput, ensureSession]);
+  }, [addToOutput, ensureSession, fetchReports]);
 
   useEffect(() => {
     checkBackendConnection();
@@ -197,13 +366,22 @@ const App: React.FC = () => {
           
           if (result.success) {
             addToOutput(command.trim(), result.output || 'Comando ejecutado exitosamente', false);
+            if (/^rep(\s|$)/i.test(command.trim())) {
+              await fetchReports(activeSessionId);
+            }
           } else {
             addToOutput(command.trim(), result.error || 'Error desconocido', true);
           }
         } else if (response.status === 401) {
           setOutput(prev => prev.slice(0, -1));
           saveSessionId(null);
+          setReports([]);
+          setSelectedReport(null);
+          setReportContent('');
           const renewed = await ensureSession(true);
+          if (renewed) {
+            await fetchReports(renewed);
+          }
           addToOutput(
             command.trim(),
             renewed
@@ -387,6 +565,148 @@ const App: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Reports Panel */}
+        <section className="panel reports-panel" aria-label="Visor de reportes">
+          <div className="panel-header">
+            <h2 className="panel-title">
+              Reportes
+              <span className="reports-count-badge">{reports.length}</span>
+            </h2>
+            <div className="panel-actions">
+              <button
+                className="btn btn-secondary"
+                onClick={() => fetchReports()}
+                disabled={!isConnected || isLoadingReports}
+              >
+                {isLoadingReports ? 'Actualizando...' : 'Actualizar'}
+              </button>
+            </div>
+          </div>
+
+          <div className="reports-body">
+            <div className="reports-list-pane">
+              {reportsError && (
+                <div className="reports-error" role="alert">
+                  {reportsError}
+                </div>
+              )}
+
+              {isLoadingReports && reports.length === 0 ? (
+                <div className="reports-empty">
+                  <p>Cargando reportes...</p>
+                </div>
+              ) : reports.length === 0 ? (
+                <div className="reports-empty">
+                  <p>No hay reportes generados en esta sesion</p>
+                  <small>Ejecuta el comando rep para visualizar reportes HTML o TXT aqui</small>
+                </div>
+              ) : (
+                <ul className="reports-list">
+                  {reports.map((report) => {
+                    const isSelected = selectedReport?.id === report.id;
+                    return (
+                      <li
+                        key={report.id}
+                        className={`report-card ${isSelected ? 'selected' : ''}`}
+                      >
+                        <div className="report-card-info">
+                          <div className="report-card-title">{report.name}</div>
+                          <div className="report-card-meta">
+                            <span className="report-badge report-badge-type">
+                              {report.type.toUpperCase()}
+                            </span>
+                            <span className="report-badge report-badge-format">
+                              {report.format.toUpperCase()}
+                            </span>
+                            <span className="report-size">
+                              {formatReportSize(report.sizeBytes)}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="report-card-actions">
+                          <button
+                            className="btn btn-primary btn-sm"
+                            onClick={() => handleViewReport(report)}
+                            disabled={isLoadingContent && isSelected}
+                          >
+                            Ver
+                          </button>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleDownloadReport(report)}
+                          >
+                            Descargar
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            <div className="reports-viewer-pane">
+              {!selectedReport ? (
+                <div className="reports-empty">
+                  <p>Visor de reportes</p>
+                  <small>Selecciona un reporte de la lista para visualizarlo en un entorno seguro</small>
+                </div>
+              ) : (
+                <>
+                  <div className="report-viewer-toolbar">
+                    <div className="report-viewer-heading">
+                      <span className="report-viewer-name">{selectedReport.name}</span>
+                      <span className="report-badge report-badge-type">
+                        {selectedReport.type.toUpperCase()}
+                      </span>
+                      <span className="report-badge report-badge-format">
+                        {selectedReport.format.toUpperCase()}
+                      </span>
+                    </div>
+                    <div className="report-viewer-actions">
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleDownloadReport(selectedReport)}
+                      >
+                        Descargar
+                      </button>
+                      <button
+                        className="btn btn-danger btn-sm"
+                        onClick={() => {
+                          setSelectedReport(null);
+                          setReportContent('');
+                          setContentError(null);
+                        }}
+                      >
+                        Cerrar
+                      </button>
+                    </div>
+                  </div>
+
+                  {isLoadingContent ? (
+                    <div className="reports-empty">
+                      <p>Cargando contenido del reporte...</p>
+                    </div>
+                  ) : contentError ? (
+                    <div className="reports-error" role="alert">
+                      {contentError}
+                    </div>
+                  ) : selectedReport.format === 'html' ? (
+                    <iframe
+                      title={`Reporte ${selectedReport.name}`}
+                      sandbox=""
+                      srcDoc={reportContent}
+                      className="report-iframe"
+                    />
+                  ) : (
+                    <pre className="report-text-viewer">{reportContent}</pre>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   );
