@@ -58,16 +58,17 @@ func RunMkdisk(w io.Writer, size int, unit string, fit string) error {
 			return err
 		}
 
-		//generar nombre automatico del disco
+		//generar nombre automatico del disco dentro del directorio activo
+		disksDir := activeDisksDir()
 		diskName, err := generateNextDiskName()
 		if err != nil {
 			outPrintf("Error: %v\n", err)
 			return err
 		}
-		path := filepath.Join(DisksDirectory, diskName)
+		path := filepath.Join(disksDir, diskName)
 
 		//crear directorio si no existe
-		if err := os.MkdirAll(DisksDirectory, 0755); err != nil {
+		if err := os.MkdirAll(disksDir, 0755); err != nil {
 			errMsg := fmt.Errorf("no se pudo preparar el directorio de discos")
 			outPrintf("Error: %v\n", errMsg)
 			return errMsg
@@ -111,16 +112,17 @@ func RunMkdisk(w io.Writer, size int, unit string, fit string) error {
 			return errMsg
 		}
 
-		outPrintf("Disco creado exitosamente en '%s' con tamano %d bytes, ajuste '%s' y firma %d.\n", filepath.ToSlash(path), diskSize, fit, diskSignature)
+		outPrintf("Disco creado exitosamente en '%s' con tamano %d bytes, ajuste '%s' y firma %d.\n", relativeDiskDisplayPath(path), diskSize, fit, diskSignature)
 		return nil
 	})
 }
 
 func generateNextDiskName() (string, error) {
+	disksDir := activeDisksDir()
 	//buscar la siguiente letra disponible
 	for letter := 'A'; letter <= 'Z'; letter++ {
 		diskName := fmt.Sprintf("VDIC-%c.mia", letter)
-		fullPath := filepath.Join(DisksDirectory, diskName)
+		fullPath := filepath.Join(disksDir, diskName)
 
 		//si el archivo no existe usar este nombre
 		if _, err := os.Stat(fullPath); os.IsNotExist(err) {

@@ -180,11 +180,11 @@ func resolveSafePathInDir(baseDir string, rawPath string, allowSubdirs bool, mus
 		}
 	}
 
-	displayRel := filepath.ToSlash(filepath.Join(filepath.Clean(baseDir), relClean))
+	displayRel := filepath.ToSlash(relClean)
 	return candidateAbs, displayRel, nil
 }
 
-// valida y resuelve un nombre de disco virtual dentro de ./disks (solo nombre simple .mia)
+// valida y resuelve un nombre de disco virtual dentro del directorio de discos activo (solo nombre simple .mia)
 func resolveSafeDiskPath(diskName string) (string, string, error) {
 	cleaned := cleanParamPath(diskName)
 	if cleaned == "" {
@@ -209,7 +209,7 @@ func resolveSafeDiskPath(diskName string) (string, string, error) {
 		}
 	}
 
-	fullPath, _, err := resolveSafePathInDir(DisksDirectory, name, false, false)
+	fullPath, _, err := resolveSafePathInDir(activeDisksDir(), name, false, false)
 	if err != nil {
 		return "", "", err
 	}
@@ -217,13 +217,17 @@ func resolveSafeDiskPath(diskName string) (string, string, error) {
 	return name, fullPath, nil
 }
 
-// valida y resuelve una ruta de reporte dentro de ./reports
+// valida y resuelve una ruta de reporte dentro del directorio de reportes activo
 func resolveSafeReportPath(requestedPath string) (string, string, error) {
 	cleaned := cleanParamPath(requestedPath)
 	if strings.HasSuffix(strings.ToLower(cleaned), ".mia") {
 		return "", "", fmt.Errorf("no se permite escribir reportes con extension de disco virtual (.mia)")
 	}
-	return resolveSafePathInDir(ReportsDirectory, cleaned, true, false)
+	fullPath, relClean, err := resolveSafePathInDir(activeReportsDir(), cleaned, true, false)
+	if err != nil {
+		return "", "", err
+	}
+	return fullPath, filepath.ToSlash(filepath.Join("reports", relClean)), nil
 }
 
 // retorna una representacion relativa segura del disco virtual sin exponer rutas internas del servidor
@@ -231,11 +235,15 @@ func relativeDiskDisplayPath(diskPath string) string {
 	return filepath.ToSlash(filepath.Join(filepath.Clean(DisksDirectory), filepath.Base(diskPath)))
 }
 
-// valida y resuelve un archivo de contenido autorizado dentro de ./content para mkfile -cont
+// valida y resuelve un archivo de contenido autorizado dentro del directorio de contenido activo para mkfile -cont
 func resolveSafeContentPath(requestedPath string) (string, string, error) {
 	cleaned := cleanParamPath(requestedPath)
 	if strings.HasSuffix(strings.ToLower(cleaned), ".mia") {
 		return "", "", fmt.Errorf("no se permite leer archivos de discos virtuales (.mia) mediante -cont")
 	}
-	return resolveSafePathInDir(ContentDirectory, cleaned, true, true)
+	fullPath, relClean, err := resolveSafePathInDir(activeContentDir(), cleaned, true, true)
+	if err != nil {
+		return "", "", err
+	}
+	return fullPath, filepath.ToSlash(filepath.Join("content", relClean)), nil
 }

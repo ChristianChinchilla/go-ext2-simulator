@@ -22,6 +22,7 @@ import (
 const (
 	envAllowedOrigins          = "ALLOWED_ORIGINS"
 	envMaxRequestBodyBytes     = "MAX_REQUEST_BODY_BYTES"
+	headerSessionID            = "X-Session-ID"
 	defaultMaxRequestBodyBytes = int64(64 * 1024)
 	maxAllowedRequestBodyBytes = int64(1024 * 1024)
 )
@@ -47,6 +48,20 @@ type CommandResponse struct {
 	Error   string `json:"error,omitempty"`
 }
 
+type SessionResponse struct {
+	Success          bool   `json:"success"`
+	SessionID        string `json:"sessionId,omitempty"`
+	ExpiresInSeconds int64  `json:"expiresInSeconds,omitempty"`
+	MaxDisks         int    `json:"maxDisks,omitempty"`
+	MaxStorageBytes  int64  `json:"maxStorageBytes,omitempty"`
+	Message          string `json:"message,omitempty"`
+	Error            string `json:"error,omitempty"`
+}
+
+type httpServerApp struct {
+	wm *WorkspaceManager
+}
+
 func main() {
 	//flag para determinar si ejecutar en modo servidor HTTP o CLI
 	serverMode := flag.Bool("server", false, "Ejecutar en modo servidor HTTP")
@@ -60,20 +75,36 @@ func main() {
 	}
 }
 
-// construye el multiplexor HTTP para la API local
-func newHTTPMux() *http.ServeMux {
+// construye el multiplexor HTTP asociado a un administrador de espacios de trabajo
+func newHTTPMuxWithManager(wm *WorkspaceManager) *http.ServeMux {
+	app := &httpServerApp{wm: wm}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/execute", corsMiddleware(executeCommandHandler))
+	mux.HandleFunc("/session", corsMiddleware(app.sessionHandler))
+	mux.HandleFunc("/execute", corsMiddleware(app.executeCommandHandler))
 	mux.HandleFunc("/health", corsMiddleware(healthHandler))
 	return mux
 }
 
+// construye el multiplexor HTTP para la API local usando la configuracion de entorno
+func newHTTPMux() *http.ServeMux {
+	wm, err := NewWorkspaceManager(loadWorkspaceManagerConfigFromEnv())
+	if err != nil {
+		log.Fatalf("error inicializando espacios de trabajo: %v", err)
+	}
+	return newHTTPMuxWithManager(wm)
+}
+
 // servidor HTTP para el frontend (vinculado exclusivamente a localhost)
 func startHTTPServer(port string) {
+	wm, err := NewWorkspaceManager(loadWorkspaceManagerConfigFromEnv())
+	if err != nil {
+		log.Fatalf("error inicializando espacios de trabajo: %v", err)
+	}
+
 	addr := "127.0.0.1:" + port
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           newHTTPMux(),
+		Handler:           newHTTPMuxWithManager(wm),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -143,16 +174,25 @@ func getMaxRequestBodyBytes() int64 {
 }
 
 // sanitiza rutas internas del servidor y parametros de contrasena antes de devolver texto HTTP
-func sanitizeHTTPText(text string) string {
+func sanitizeHTTPText(text string, extraRoots ...string) string {
 	if text == "" {
 		return ""
 	}
 
 	sanitized := sensitivePassFlagPattern.ReplaceAllString(text, "${1}[REDACTED]")
 
+	var roots []string
+	roots = append(roots, extraRoots...)
 	if wd, err := os.Getwd(); err == nil && wd != "" {
-		candidates := []string{wd, filepath.ToSlash(wd)}
-		if resolved, evalErr := filepath.EvalSymlinks(wd); evalErr == nil && resolved != "" && resolved != wd {
+		roots = append(roots, wd)
+	}
+
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		candidates := []string{root, filepath.ToSlash(root)}
+		if resolved, evalErr := filepath.EvalSymlinks(root); evalErr == nil && resolved != "" && resolved != root {
 			candidates = append(candidates, resolved, filepath.ToSlash(resolved))
 		}
 		for _, base := range candidates {
@@ -183,8 +223,9 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, "+headerSessionID)
+			w.Header().Set("Access-Control-Expose-Headers", headerSessionID)
 		}
 
 		if r.Method == http.MethodOptions {
@@ -196,8 +237,77 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// handler para ejecutar comandos
-func executeCommandHandler(w http.ResponseWriter, r *http.Request) {
+// handler para crear, validar y cerrar sesiones aisladas
+func (a *httpServerApp) sessionHandler(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodPost:
+		meta, err := a.wm.CreateSession()
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrMaxSessionsReached) {
+				status = http.StatusTooManyRequests
+			}
+			sendJSONResponse(w, SessionResponse{
+				Success: false,
+				Error:   err.Error(),
+			}, status)
+			return
+		}
+
+		w.Header().Set(headerSessionID, meta.SessionID)
+		sendJSONResponse(w, SessionResponse{
+			Success:          true,
+			SessionID:        meta.SessionID,
+			ExpiresInSeconds: meta.ExpiresInSeconds,
+			MaxDisks:         meta.MaxDisks,
+			MaxStorageBytes:  meta.MaxStorageBytes,
+		}, http.StatusCreated)
+
+	case http.MethodGet:
+		sessionID := strings.TrimSpace(r.Header.Get(headerSessionID))
+		meta, err := a.wm.GetSessionMetadata(sessionID)
+		if err != nil {
+			sendJSONResponse(w, SessionResponse{
+				Success: false,
+				Error:   err.Error(),
+			}, http.StatusUnauthorized)
+			return
+		}
+
+		w.Header().Set(headerSessionID, meta.SessionID)
+		sendJSONResponse(w, SessionResponse{
+			Success:          true,
+			SessionID:        meta.SessionID,
+			ExpiresInSeconds: meta.ExpiresInSeconds,
+			MaxDisks:         meta.MaxDisks,
+			MaxStorageBytes:  meta.MaxStorageBytes,
+		}, http.StatusOK)
+
+	case http.MethodDelete:
+		sessionID := strings.TrimSpace(r.Header.Get(headerSessionID))
+		if err := a.wm.DeleteSession(sessionID); err != nil {
+			sendJSONResponse(w, SessionResponse{
+				Success: false,
+				Error:   err.Error(),
+			}, http.StatusUnauthorized)
+			return
+		}
+
+		sendJSONResponse(w, SessionResponse{
+			Success: true,
+			Message: "sesion cerrada y espacio de trabajo liberado",
+		}, http.StatusOK)
+
+	default:
+		sendJSONResponse(w, SessionResponse{
+			Success: false,
+			Error:   "metodo no permitido",
+		}, http.StatusMethodNotAllowed)
+	}
+}
+
+// handler para ejecutar comandos dentro del espacio de trabajo aislado de la sesion
+func (a *httpServerApp) executeCommandHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response := CommandResponse{
 			Success: false,
@@ -206,6 +316,25 @@ func executeCommandHandler(w http.ResponseWriter, r *http.Request) {
 		sendJSONResponse(w, response, http.StatusMethodNotAllowed)
 		return
 	}
+
+	sessionID := strings.TrimSpace(r.Header.Get(headerSessionID))
+	if sessionID == "" {
+		sendJSONResponse(w, CommandResponse{
+			Success: false,
+			Error:   "se requiere cabecera X-Session-ID valida",
+		}, http.StatusUnauthorized)
+		return
+	}
+
+	ws, release, err := a.wm.AcquireSession(sessionID)
+	if err != nil {
+		sendJSONResponse(w, CommandResponse{
+			Success: false,
+			Error:   err.Error(),
+		}, http.StatusUnauthorized)
+		return
+	}
+	defer release()
 
 	r.Body = http.MaxBytesReader(w, r.Body, getMaxRequestBodyBytes())
 	defer r.Body.Close()
@@ -230,15 +359,15 @@ func executeCommandHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	//capturar la salida del comando mediante io.Writer
-	output, err := executeCommandFromHTTP(req.Command)
-	safeOutput := sanitizeHTTPText(output)
+	//capturar la salida del comando dentro del espacio de trabajo aislado de la sesion
+	output, execErr := executeCommandInWorkspace(ws.Runtime, req.Command)
+	safeOutput := sanitizeHTTPText(output, ws.RootDir, a.wm.BaseDir())
 
-	if err != nil {
+	if execErr != nil {
 		response := CommandResponse{
 			Success: false,
 			Output:  safeOutput,
-			Error:   sanitizeHTTPText(err.Error()),
+			Error:   sanitizeHTTPText(execErr.Error(), ws.RootDir, a.wm.BaseDir()),
 		}
 		sendJSONResponse(w, response, http.StatusOK)
 	} else {
@@ -308,8 +437,8 @@ func removeInlineComment(line string) string {
 	return line
 }
 
-// ejecutar comando desde HTTP capturando salida mediante io.Writer sin redirigir os.Stdout
-func executeCommandFromHTTP(commandLine string) (string, error) {
+// ejecutar comando desde HTTP dentro del RuntimeContext de la sesion
+func executeCommandInWorkspace(ctx *commands.RuntimeContext, commandLine string) (string, error) {
 	if isComment(commandLine) {
 		return "Comentario ignorado\n", nil
 	}
@@ -329,7 +458,9 @@ func executeCommandFromHTTP(commandLine string) (string, error) {
 	command := strings.ToLower(parts[0])
 	args := parts[1:]
 
-	err := executeCommand(&out, command, args, cleanLine, false)
+	err := commands.RunInRuntime(ctx, func() error {
+		return executeCommand(&out, command, args, cleanLine, false)
+	})
 	return out.String(), err
 }
 

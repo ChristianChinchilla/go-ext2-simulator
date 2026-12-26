@@ -913,7 +913,7 @@ func generateHTMLReport(htmlContent string, outputPath string, reportType string
 }
 
 func relativeReportDisplayPath(outputPath string) string {
-	baseAbs, err := filepath.Abs(ReportsDirectory)
+	baseAbs, err := filepath.Abs(activeReportsDir())
 	if err == nil {
 		if rel, relErr := filepath.Rel(baseAbs, outputPath); relErr == nil && !strings.HasPrefix(rel, "..") {
 			return filepath.ToSlash(filepath.Join("reports", rel))

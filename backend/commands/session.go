@@ -12,26 +12,37 @@ type Session struct {
 	IsActive    bool
 }
 
-// variable global para la sesion activa
+// variable global para la sesion activa en modo CLI
 var currentSession *Session
 
 // iniciar sesion
 func StartSession(user, group, partitionID string) {
-	currentSession = &Session{
+	sess := &Session{
 		User:        user,
 		Group:       group,
 		PartitionID: partitionID,
 		IsActive:    true,
 	}
+	if activeRuntime != nil {
+		activeRuntime.CurrentSession = sess
+		return
+	}
+	currentSession = sess
 }
 
 // cerrar sesion
 func EndSession() {
+	if activeRuntime != nil {
+		activeRuntime.CurrentSession = nil
+		return
+	}
 	currentSession = nil
 }
 
 // reinicia el estado en memoria de montajes y sesion activa de forma segura
 func ResetRuntimeState() {
+	sessionExecMu.Lock()
+	defer sessionExecMu.Unlock()
 	executionMu.Lock()
 	defer executionMu.Unlock()
 
@@ -43,11 +54,20 @@ func ResetRuntimeState() {
 
 // verificar si hay sesion activa
 func IsSessionActive() bool {
+	if activeRuntime != nil {
+		return activeRuntime.CurrentSession != nil && activeRuntime.CurrentSession.IsActive
+	}
 	return currentSession != nil && currentSession.IsActive
 }
 
 // obtener sesion actual
 func GetCurrentSession() *Session {
+	if activeRuntime != nil {
+		if activeRuntime.CurrentSession != nil && activeRuntime.CurrentSession.IsActive {
+			return activeRuntime.CurrentSession
+		}
+		return nil
+	}
 	if currentSession != nil && currentSession.IsActive {
 		return currentSession
 	}

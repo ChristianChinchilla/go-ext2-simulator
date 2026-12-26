@@ -23,6 +23,42 @@ var mountedPartitions []MountedPartition
 var diskCounters = make(map[string]int)
 var diskLetters = make(map[string]byte)
 
+// accesores de estado de montajes que respetan el espacio de trabajo activo o el estado CLI
+func currentMountedPartitions() []MountedPartition {
+	if activeRuntime != nil {
+		return activeRuntime.MountedPartitions
+	}
+	return mountedPartitions
+}
+
+func appendMountedPartition(mp MountedPartition) {
+	if activeRuntime != nil {
+		activeRuntime.MountedPartitions = append(activeRuntime.MountedPartitions, mp)
+		return
+	}
+	mountedPartitions = append(mountedPartitions, mp)
+}
+
+func currentDiskCounters() map[string]int {
+	if activeRuntime != nil {
+		if activeRuntime.DiskCounters == nil {
+			activeRuntime.DiskCounters = make(map[string]int)
+		}
+		return activeRuntime.DiskCounters
+	}
+	return diskCounters
+}
+
+func currentDiskLetters() map[string]byte {
+	if activeRuntime != nil {
+		if activeRuntime.DiskLetters == nil {
+			activeRuntime.DiskLetters = make(map[string]byte)
+		}
+		return activeRuntime.DiskLetters
+	}
+	return diskLetters
+}
+
 func ExecuteMount(diskName string, name string) {
 	_ = RunMount(GetOutputWriter(), diskName, name)
 }
@@ -108,7 +144,7 @@ func RunMount(w io.Writer, diskName string, name string) error {
 		diskKey := normalizeDiskKey(fullPath)
 
 		//verificar si la particion ya esta montada (insensible a mayusculas)
-		for _, mounted := range mountedPartitions {
+		for _, mounted := range currentMountedPartitions() {
 			if normalizeDiskKey(mounted.Path) == diskKey && strings.EqualFold(mounted.Name, foundPartitionName) {
 				errMsg := fmt.Errorf("la particion '%s' del disco '%s' ya esta montada con ID '%s'", foundPartitionName, diskName, mounted.ID)
 				outPrintf("Error: %v.\n", errMsg)
@@ -145,8 +181,8 @@ func RunMount(w io.Writer, diskName string, name string) error {
 			Size: foundPartition.Part_s,
 		}
 
-		//agregar a la lista de particiones montadas
-		mountedPartitions = append(mountedPartitions, mountedPartition)
+		//agregar a la lista de particiones montadas del espacio de trabajo activo
+		appendMountedPartition(mountedPartition)
 
 		//mostrar mensaje de exito
 		outPrintf("Particion '%s' montada exitosamente.\n", foundPartitionName)
@@ -160,7 +196,7 @@ func RunMount(w io.Writer, diskName string, name string) error {
 
 // generar correlativo secuencial
 func generateCorrelativo() int {
-	return len(mountedPartitions) + 1
+	return len(currentMountedPartitions()) + 1
 }
 
 func normalizeDiskKey(diskPath string) string {
@@ -178,29 +214,31 @@ func generatePartitionID(diskKey string) (string, error) {
 	}
 
 	//incrementar contador por disco asegurando que el ID no exista previamente
-	partitionNumber := diskCounters[diskKey] + 1
+	counters := currentDiskCounters()
+	partitionNumber := counters[diskKey] + 1
 	id := fmt.Sprintf("%s%d%c", idPrefix, partitionNumber, currentLetter)
 	for GetMountedPartition(id) != nil {
 		partitionNumber++
 		id = fmt.Sprintf("%s%d%c", idPrefix, partitionNumber, currentLetter)
 	}
 
-	diskCounters[diskKey] = partitionNumber
+	counters[diskKey] = partitionNumber
 	return id, nil
 }
 
 func getLetterForDisk(diskKey string) (byte, error) {
-	if letter, exists := diskLetters[diskKey]; exists {
+	lettersMap := currentDiskLetters()
+	if letter, exists := lettersMap[diskKey]; exists {
 		return letter, nil
 	}
 
 	letters := "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	if len(diskLetters) >= len(letters) {
+	if len(lettersMap) >= len(letters) {
 		return 0, fmt.Errorf("se alcanzo el limite maximo de letras de montaje (A-Z)")
 	}
 
-	letter := letters[len(diskLetters)]
-	diskLetters[diskKey] = letter
+	letter := letters[len(lettersMap)]
+	lettersMap[diskKey] = letter
 	return letter, nil
 }
 
@@ -210,13 +248,14 @@ func ExecuteMounted() {
 
 func RunMounted(w io.Writer) error {
 	return WithOutputWriter(w, func() error {
-		if len(mountedPartitions) == 0 {
+		list := currentMountedPartitions()
+		if len(list) == 0 {
 			outPrintln("No hay particiones montadas.")
 			return nil
 		}
 
 		outPrintln("Particiones montadas:")
-		for _, mounted := range mountedPartitions {
+		for _, mounted := range list {
 			outPrintf("ID: %s\n", mounted.ID)
 			outPrintf("Nombre: %s\n", mounted.Name)
 			outPrintf("Ruta: %s\n", relativeDiskDisplayPath(mounted.Path))
@@ -228,9 +267,10 @@ func RunMounted(w io.Writer) error {
 
 // funcion para obtener una particion montada por id
 func GetMountedPartition(id string) *MountedPartition {
-	for i, mounted := range mountedPartitions {
+	list := currentMountedPartitions()
+	for i, mounted := range list {
 		if mounted.ID == id {
-			return &mountedPartitions[i]
+			return &list[i]
 		}
 	}
 	return nil
@@ -240,7 +280,7 @@ func GetMountedPartition(id string) *MountedPartition {
 func GetMountedPartitionIDsByDisk(diskPath string) []string {
 	targetKey := normalizeDiskKey(diskPath)
 	var ids []string
-	for _, mounted := range mountedPartitions {
+	for _, mounted := range currentMountedPartitions() {
 		if normalizeDiskKey(mounted.Path) == targetKey {
 			ids = append(ids, mounted.ID)
 		}

@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import './App.css';
 
 const BACKEND_URL = 'http://localhost:8080';
+const SESSION_STORAGE_KEY = 'extreamfs_session_id';
 
 interface CommandResult {
   command: string;
@@ -16,6 +17,12 @@ interface BackendResponse {
   error?: string;
 }
 
+interface SessionApiResponse {
+  success: boolean;
+  sessionId?: string;
+  error?: string;
+}
+
 const App: React.FC = () => {
   const [commands, setCommands] = useState<string>('');
   const [output, setOutput] = useState<CommandResult[]>([]);
@@ -26,6 +33,19 @@ const App: React.FC = () => {
   const outputRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lineNumbersRef = useRef<HTMLDivElement>(null);
+  const sessionIdRef = useRef<string | null>(
+    typeof window !== 'undefined' ? window.sessionStorage.getItem(SESSION_STORAGE_KEY) : null
+  );
+
+  const saveSessionId = useCallback((id: string | null) => {
+    sessionIdRef.current = id;
+    if (typeof window === 'undefined') return;
+    if (id) {
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, id);
+    } else {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  }, []);
 
   const addToOutput = useCallback((command: string, result: string, isError: boolean = false) => {
     const timestamp = new Date().toLocaleTimeString();
@@ -37,12 +57,47 @@ const App: React.FC = () => {
     }]);
   }, []);
 
+  const ensureSession = useCallback(async (forceNew: boolean = false): Promise<string | null> => {
+    if (!forceNew && sessionIdRef.current) {
+      try {
+        const verifyRes = await fetch(`${BACKEND_URL}/session`, {
+          method: 'GET',
+          headers: {
+            'X-Session-ID': sessionIdRef.current,
+          },
+        });
+        if (verifyRes.ok) {
+          return sessionIdRef.current;
+        }
+      } catch {
+        return null;
+      }
+      saveSessionId(null);
+    }
+
+    try {
+      const createRes = await fetch(`${BACKEND_URL}/session`, {
+        method: 'POST',
+      });
+      const data: SessionApiResponse = await createRes.json();
+      if (createRes.ok && data.success && data.sessionId) {
+        saveSessionId(data.sessionId);
+        return data.sessionId;
+      }
+      addToOutput('', data.error || 'No se pudo iniciar una sesion aislada en el servidor', true);
+      return null;
+    } catch {
+      return null;
+    }
+  }, [addToOutput, saveSessionId]);
+
   const checkBackendConnection = useCallback(async () => {
     try {
       const response = await fetch(`${BACKEND_URL}/health`);
       if (response.ok) {
         setIsConnected(true);
         addToOutput('', 'Conectado al backend ExtreamFS', false);
+        await ensureSession(false);
       } else {
         setIsConnected(false);
         addToOutput('', 'Error de conexión con el backend', true);
@@ -51,7 +106,7 @@ const App: React.FC = () => {
       setIsConnected(false);
       addToOutput('', 'Backend no disponible. Asegúrate de que esté ejecutándose en puerto 8080', true);
     }
-  }, [addToOutput]);
+  }, [addToOutput, ensureSession]);
 
   useEffect(() => {
     checkBackendConnection();
@@ -111,6 +166,13 @@ const App: React.FC = () => {
     }
 
     setIsExecuting(true);
+    const activeSessionId = sessionIdRef.current || await ensureSession(false);
+    if (!activeSessionId) {
+      addToOutput('', 'No se pudo obtener una sesion valida del servidor', true);
+      setIsExecuting(false);
+      return;
+    }
+
     const commandLines = commands.split('\n').filter(line => line.trim());
 
     for (const command of commandLines) {
@@ -123,6 +185,7 @@ const App: React.FC = () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'X-Session-ID': activeSessionId,
           },
           body: JSON.stringify({ command: command.trim() }),
         });
@@ -137,9 +200,30 @@ const App: React.FC = () => {
           } else {
             addToOutput(command.trim(), result.error || 'Error desconocido', true);
           }
+        } else if (response.status === 401) {
+          setOutput(prev => prev.slice(0, -1));
+          saveSessionId(null);
+          const renewed = await ensureSession(true);
+          addToOutput(
+            command.trim(),
+            renewed
+              ? 'La sesion anterior expiro. Se creo una nueva sesion aislada; ejecuta nuevamente tus comandos.'
+              : 'La sesion expiro y no se pudo crear una nueva sesion.',
+            true
+          );
+          break;
         } else {
           setOutput(prev => prev.slice(0, -1));
-          addToOutput(command.trim(), `Error HTTP: ${response.status} - ${response.statusText}`, true);
+          let errorDetail = `Error HTTP: ${response.status} - ${response.statusText}`;
+          try {
+            const errBody: BackendResponse = await response.json();
+            if (errBody.error) {
+              errorDetail = errBody.error;
+            }
+          } catch {
+            // conservar mensaje HTTP generico si no hay cuerpo JSON
+          }
+          addToOutput(command.trim(), errorDetail, true);
         }
       } catch (error) {
         setOutput(prev => prev.slice(0, -1));
