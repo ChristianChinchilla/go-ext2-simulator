@@ -46,20 +46,30 @@ func GetCurrentSession() *Session {
 // verificar sesion y mostrar error si no existe
 func RequireActiveSession() bool {
 	if !IsSessionActive() {
-		fmt.Println("Error: No existe una sesión activa. Use el comando 'login' para iniciar sesión.")
+		outPrintln("Error: No existe una sesion activa. Use el comando 'login' para iniciar sesion.")
 		return false
 	}
 	return true
 }
 
+// verificar sesion retornando error explicito si no existe
+func RequireActiveSessionErr() error {
+	if !IsSessionActive() {
+		err := fmt.Errorf("no existe una sesion activa; use el comando 'login' para iniciar sesion")
+		outPrintf("Error: %v.\n", err)
+		return err
+	}
+	return nil
+}
+
 // mostrar informacion de la sesion actual
 func ShowCurrentSession() {
 	if session := GetCurrentSession(); session != nil {
-		fmt.Printf("Sesión activa:\n")
-		fmt.Printf("   Usuario: %s\n", session.User)
-		fmt.Printf("   Grupo: %s\n", session.Group)
-		fmt.Printf("   Partición: %s\n", session.PartitionID)
+		outPrintf("Sesion activa:\n")
+		outPrintf("   Usuario: %s\n", session.User)
+		outPrintf("   Grupo: %s\n", session.Group)
+		outPrintf("   Particion: %s\n", session.PartitionID)
 	} else {
-		fmt.Println("No hay sesión activa.")
+		outPrintln("No hay sesion activa.")
 	}
 }

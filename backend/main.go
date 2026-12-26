@@ -3,9 +3,11 @@ package main
 import (
 	"backend/commands"
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -149,52 +151,30 @@ func removeInlineComment(line string) string {
 	return line
 }
 
-// ejecutar comando desde HTTP y capturar salida
+// ejecutar comando desde HTTP capturando salida mediante io.Writer sin redirigir os.Stdout
 func executeCommandFromHTTP(commandLine string) (string, error) {
-	originalStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	//buffer para capturar la salida
-	outputChan := make(chan string)
-	go func() {
-		scanner := bufio.NewScanner(r)
-		var output strings.Builder
-		for scanner.Scan() {
-			output.WriteString(scanner.Text() + "\n")
-		}
-		outputChan <- output.String()
-	}()
-
-	var err error
+	var out bytes.Buffer
 
 	parts := parseArguments(commandLine)
 	if len(parts) == 0 {
-		w.Close()
-		os.Stdout = originalStdout
-		return "", fmt.Errorf("comando vacío")
+		return "", fmt.Errorf("comando vacio")
 	}
 
 	command := strings.ToLower(parts[0])
 	args := parts[1:]
 
-	err = executeCommand(command, args, commandLine, false)
-
-	//restaurar stdout y obtener salida
-	w.Close()
-	os.Stdout = originalStdout
-	output := <-outputChan
-
-	return output, err
+	err := executeCommand(&out, command, args, commandLine, false)
+	return out.String(), err
 }
 
-// funcion para ejecutar comandos
-func executeCommand(command string, args []string, fullLine string, interactive bool) error {
+// funcion para ejecutar comandos escribiendo su salida en el io.Writer indicado
+func executeCommand(w io.Writer, command string, args []string, fullLine string, interactive bool) error {
 	switch command {
 	case "mkdisk":
 		mkdiskCmd := flag.NewFlagSet("mkdisk", flag.ContinueOnError)
-		size := mkdiskCmd.Int("size", 0, "Tamaño del disco")
-		unit := mkdiskCmd.String("unit", "m", "Unidad del tamaño (K o M).")
+		mkdiskCmd.SetOutput(io.Discard)
+		size := mkdiskCmd.Int("size", 0, "Tamano del disco")
+		unit := mkdiskCmd.String("unit", "m", "Unidad del tamano (K o M).")
 		fit := mkdiskCmd.String("fit", "ff", "Tipo de ajuste (BF, FF, WF).")
 
 		if err := mkdiskCmd.Parse(args); err != nil {
@@ -202,13 +182,14 @@ func executeCommand(command string, args []string, fullLine string, interactive 
 		}
 
 		if *size <= 0 {
-			return fmt.Errorf("el parámetro -size es obligatorio y debe ser positivo")
+			return fmt.Errorf("el parametro -size es obligatorio y debe ser positivo")
 		}
 
-		commands.ExecuteMkdisk(*size, *unit, *fit)
+		return commands.RunMkdisk(w, *size, *unit, *fit)
 
 	case "rmdisk":
 		rmdiskCmd := flag.NewFlagSet("rmdisk", flag.ContinueOnError)
+		rmdiskCmd.SetOutput(io.Discard)
 		diskName := rmdiskCmd.String("diskName", "", "Nombre del disco a eliminar")
 		if err := rmdiskCmd.Parse(args); err != nil {
 			return err
@@ -217,27 +198,29 @@ func executeCommand(command string, args []string, fullLine string, interactive 
 			return fmt.Errorf("el parametro -diskName es obligatorio para rmdisk")
 		}
 
-		return commands.ExecuteRmdiskWithResult(*diskName)
+		return commands.RunRmdisk(w, *diskName)
+
 	case "fdisk":
 		fdiskCmd := flag.NewFlagSet("fdisk", flag.ContinueOnError)
-		size := fdiskCmd.Int64("size", 0, "Tamaño de la partición")
-		unit := fdiskCmd.String("unit", "m", "Unidad del tamaño (K o M).")
-		diskName := fdiskCmd.String("diskName", "", "Nombre del disco donde se encuentra la partición.")
-		tipo := fdiskCmd.String("type", "primaria", "Tipo de partición (primaria o extendida).")
+		fdiskCmd.SetOutput(io.Discard)
+		size := fdiskCmd.Int64("size", 0, "Tamano de la particion")
+		unit := fdiskCmd.String("unit", "m", "Unidad del tamano (K o M).")
+		diskName := fdiskCmd.String("diskName", "", "Nombre del disco donde se encuentra la particion.")
+		tipo := fdiskCmd.String("type", "primaria", "Tipo de particion (primaria o extendida).")
 		fit := fdiskCmd.String("fit", "ff", "Tipo de ajuste (BF, FF, WF).")
-		name := fdiskCmd.String("name", "", "Nombre de la partición.")
+		name := fdiskCmd.String("name", "", "Nombre de la particion.")
 
 		if err := fdiskCmd.Parse(args); err != nil {
 			return err
 		}
 		if *diskName == "" {
-			return fmt.Errorf("el parámetro -diskName es obligatorio para fdisk")
+			return fmt.Errorf("el parametro -diskName es obligatorio para fdisk")
 		}
 		if *size <= 0 {
-			return fmt.Errorf("el parámetro -size es obligatorio y debe ser positivo")
+			return fmt.Errorf("el parametro -size es obligatorio y debe ser positivo")
 		}
 
-		// Normalizar el parámetro tipo para que ExecuteFdisk reciba 'P', 'E' o 'L'
+		// Normalizar el parametro tipo para que RunFdisk reciba 'P', 'E' o 'L'
 		tipoVal := strings.ToUpper(strings.TrimSpace(*tipo))
 		switch tipoVal {
 		case "PRIMARIA", "PRIMARIO", "P":
@@ -247,71 +230,75 @@ func executeCommand(command string, args []string, fullLine string, interactive 
 		case "LOGICA", "LÓGICA", "LOGICO", "L":
 			tipoVal = "L"
 		default:
-			return fmt.Errorf("el parámetro -type no es válido: %s. Use 'P', 'E' o 'L'", *tipo)
+			return fmt.Errorf("el parametro -type no es valido: %s. Use 'P', 'E' o 'L'", *tipo)
 		}
 
 		// Normalizar fit a forma esperada (FF/BF/WF)
 		fitVal := strings.ToUpper(strings.TrimSpace(*fit))
 
-		commands.ExecuteFdisk(*size, *unit, *diskName, tipoVal, fitVal, *name)
+		return commands.RunFdisk(w, *size, *unit, *diskName, tipoVal, fitVal, *name)
 
 	case "mount":
 		mountCmd := flag.NewFlagSet("mount", flag.ContinueOnError)
+		mountCmd.SetOutput(io.Discard)
 		diskName := mountCmd.String("diskName", "", "Ruta del disco")
-		name := mountCmd.String("name", "", "Nombre de la partición")
+		name := mountCmd.String("name", "", "Nombre de la particion")
 
 		if err := mountCmd.Parse(args); err != nil {
 			return err
 		}
 		if *diskName == "" {
-			return fmt.Errorf("el parámetro -diskName es obligatorio para mount")
+			return fmt.Errorf("el parametro -diskName es obligatorio para mount")
 		}
 		if *name == "" {
-			return fmt.Errorf("el parámetro -name es obligatorio para mount")
+			return fmt.Errorf("el parametro -name es obligatorio para mount")
 		}
 
-		commands.ExecuteMount(*diskName, *name)
+		return commands.RunMount(w, *diskName, *name)
 
 	case "mounted":
-		commands.ExecuteMounted()
+		return commands.RunMounted(w)
 
 	case "mkfs":
 		mkfsCmd := flag.NewFlagSet("mkfs", flag.ContinueOnError)
-		id := mkfsCmd.String("id", "", "ID de la partición montada")
+		mkfsCmd.SetOutput(io.Discard)
+		id := mkfsCmd.String("id", "", "ID de la particion montada")
 		formatType := mkfsCmd.String("type", "full", "Tipo de formateo (full)")
 
 		if err := mkfsCmd.Parse(args); err != nil {
 			return err
 		}
 		if *id == "" {
-			return fmt.Errorf("el parámetro -id es obligatorio para mkfs")
+			return fmt.Errorf("el parametro -id es obligatorio para mkfs")
 		}
 
-		commands.ExecuteMkfs(*id, *formatType)
+		return commands.RunMkfs(w, *id, *formatType)
 
 	case "login":
 		loginCmd := flag.NewFlagSet("login", flag.ContinueOnError)
+		loginCmd.SetOutput(io.Discard)
 		user := loginCmd.String("user", "", "Nombre de usuario")
-		pass := loginCmd.String("pass", "", "Contraseña del usuario")
-		id := loginCmd.String("id", "", "ID de la partición montada")
+		pass := loginCmd.String("pass", "", "Contrasena del usuario")
+		id := loginCmd.String("id", "", "ID de la particion montada")
 
 		if err := loginCmd.Parse(args); err != nil {
 			return err
 		}
 		if *user == "" {
-			return fmt.Errorf("el parámetro -user es obligatorio para login")
+			return fmt.Errorf("el parametro -user es obligatorio para login")
 		}
 		if *pass == "" {
-			return fmt.Errorf("el parámetro -pass es obligatorio para login")
+			return fmt.Errorf("el parametro -pass es obligatorio para login")
 		}
 
-		commands.ExecuteLogin(*user, *pass, *id)
+		return commands.RunLogin(w, *user, *pass, *id)
 
 	case "logout":
-		commands.ExecuteLogout()
+		return commands.RunLogout(w)
 
 	case "cat":
 		catCmd := flag.NewFlagSet("cat", flag.ContinueOnError)
+		catCmd.SetOutput(io.Discard)
 		files := make(map[string]*string)
 		for i := 1; i <= 10; i++ {
 			flagName := fmt.Sprintf("file%d", i)
@@ -333,38 +320,41 @@ func executeCommand(command string, args []string, fullLine string, interactive 
 			return fmt.Errorf("debe especificar al menos un archivo con -file1")
 		}
 
-		commands.ExecuteCat(fileMap)
+		return commands.RunCat(w, fileMap)
 
 	case "mkgrp":
 		mkgrpCmd := flag.NewFlagSet("mkgrp", flag.ContinueOnError)
+		mkgrpCmd.SetOutput(io.Discard)
 		groupName := mkgrpCmd.String("name", "", "Nombre del grupo a crear")
 
 		if err := mkgrpCmd.Parse(args); err != nil {
 			return err
 		}
 		if *groupName == "" {
-			return fmt.Errorf("el parámetro -name es obligatorio para mkgrp")
+			return fmt.Errorf("el parametro -name es obligatorio para mkgrp")
 		}
 
-		commands.ExecuteMkgrp(*groupName)
+		return commands.RunMkgrp(w, *groupName)
 
 	case "mkusr":
 		mkusrCmd := flag.NewFlagSet("mkusr", flag.ContinueOnError)
+		mkusrCmd.SetOutput(io.Discard)
 		username := mkusrCmd.String("user", "", "Nombre del usuario a crear")
-		password := mkusrCmd.String("pass", "", "Contraseña del usuario")
+		password := mkusrCmd.String("pass", "", "Contrasena del usuario")
 		groupName := mkusrCmd.String("grp", "", "Grupo al que pertenece el usuario")
 
 		if err := mkusrCmd.Parse(args); err != nil {
 			return err
 		}
 		if *username == "" || *password == "" || *groupName == "" {
-			return fmt.Errorf("los parámetros -user, -pass y -grp son obligatorios para mkusr")
+			return fmt.Errorf("los parametros -user, -pass y -grp son obligatorios para mkusr")
 		}
 
-		commands.ExecuteMkusr(*username, *password, *groupName)
+		return commands.RunMkusr(w, *username, *password, *groupName)
 
 	case "mkfile":
 		mkfileCmd := flag.NewFlagSet("mkfile", flag.ContinueOnError)
+		mkfileCmd.SetOutput(io.Discard)
 		path := mkfileCmd.String("path", "", "Ruta del archivo a crear")
 		recursive := mkfileCmd.Bool("r", false, "Crear directorios padre si no existen")
 		size := mkfileCmd.Int("size", 0, "Tamano del archivo en bytes")
@@ -379,7 +369,7 @@ func executeCommand(command string, args []string, fullLine string, interactive 
 			return fmt.Errorf("el parametro -path es obligatorio para mkfile")
 		}
 
-		return commands.ExecuteMkfileWithOptions(*path, *recursive, *size, *cont, commands.MkfileOptions{
+		return commands.RunMkfile(w, *path, *recursive, *size, *cont, commands.MkfileOptions{
 			Force:       *force || *overwrite,
 			Interactive: interactive,
 		})
@@ -387,6 +377,7 @@ func executeCommand(command string, args []string, fullLine string, interactive 
 	case "mkdir":
 		mkdirArgs := parseArguments(fullLine)[1:]
 		mkdirCmd := flag.NewFlagSet("mkdir", flag.ContinueOnError)
+		mkdirCmd.SetOutput(io.Discard)
 		path := mkdirCmd.String("path", "", "Ruta del directorio a crear")
 		parents := mkdirCmd.Bool("p", false, "Crear directorios padre si no existen")
 
@@ -394,32 +385,31 @@ func executeCommand(command string, args []string, fullLine string, interactive 
 			return err
 		}
 		if *path == "" {
-			return fmt.Errorf("el parámetro -path es obligatorio para mkdir")
+			return fmt.Errorf("el parametro -path es obligatorio para mkdir")
 		}
 
-		commands.ExecuteMkdir(*path, *parents)
+		return commands.RunMkdir(w, *path, *parents)
 
 	case "rep":
 		repCmd := flag.NewFlagSet("rep", flag.ContinueOnError)
+		repCmd.SetOutput(io.Discard)
 		name := repCmd.String("name", "", "Nombre del reporte (mbr, disk, inode, block, bm_inode, bm_block, tree, sb, file, ls)")
 		path := repCmd.String("path", "", "Ruta donde guardar el reporte")
-		id := repCmd.String("id", "", "ID de la partición montada")
+		id := repCmd.String("id", "", "ID de la particion montada")
 		pathFileLs := repCmd.String("path_file_ls", "", "Ruta del archivo o carpeta (para reportes file y ls)")
 
 		if err := repCmd.Parse(args); err != nil {
 			return err
 		}
 		if *name == "" || *path == "" || *id == "" {
-			return fmt.Errorf("los parámetros -name, -path e -id son obligatorios para rep")
+			return fmt.Errorf("los parametros -name, -path e -id son obligatorios para rep")
 		}
 
-		commands.ExecuteRep(*name, *path, *id, *pathFileLs)
+		return commands.RunRep(w, *name, *path, *id, *pathFileLs)
 
 	default:
 		return fmt.Errorf("comando no reconocido: %s", command)
 	}
-
-	return nil
 }
 
 func startCLI() {
@@ -461,7 +451,7 @@ func startCLI() {
 		command := strings.ToLower(parts[0])
 		args := parts[1:]
 
-		if err := executeCommand(command, args, line, true); err != nil {
+		if err := executeCommand(os.Stdout, command, args, line, true); err != nil {
 			fmt.Printf("Error: %v\n", err)
 		}
 	}

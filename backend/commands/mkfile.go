@@ -20,56 +20,63 @@ type MkfileOptions struct {
 }
 
 func ExecuteMkfile(path string, recursive bool, size int, contentFile string) {
-	_ = ExecuteMkfileWithOptions(path, recursive, size, contentFile, MkfileOptions{
+	_ = RunMkfile(GetOutputWriter(), path, recursive, size, contentFile, MkfileOptions{
 		Interactive: true,
 	})
 }
 
 func ExecuteMkfileWithOptions(path string, recursive bool, size int, contentFile string, opts MkfileOptions) error {
-	//verificar sesion activa
-	if !RequireActiveSession() {
-		return fmt.Errorf("no existe una sesion activa")
-	}
+	return RunMkfile(GetOutputWriter(), path, recursive, size, contentFile, opts)
+}
 
-	//validar parametros obligatorios
-	if path == "" {
-		err := fmt.Errorf("el parametro -path es obligatorio para mkfile")
-		fmt.Printf("Error: %v.\n", err)
-		return err
-	}
+func RunMkfile(w io.Writer, path string, recursive bool, size int, contentFile string, opts MkfileOptions) error {
+	return WithOutputWriter(w, func() error {
+		//verificar sesion activa
+		if err := RequireActiveSessionErr(); err != nil {
+			return err
+		}
 
-	//validar que el tamano no sea negativo
-	if size < 0 {
-		err := fmt.Errorf("el parametro -size no puede ser negativo")
-		fmt.Printf("Error: %v.\n", err)
-		return err
-	}
+		//validar parametros obligatorios
+		if path == "" {
+			err := fmt.Errorf("el parametro -path es obligatorio para mkfile")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	//obtener sesion actual
-	session := GetCurrentSession()
-	if session == nil {
-		err := fmt.Errorf("no se pudo obtener la sesion actual")
-		fmt.Printf("Error: %v.\n", err)
-		return err
-	}
+		//validar que el tamano no sea negativo
+		if size < 0 {
+			err := fmt.Errorf("el parametro -size no puede ser negativo")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	//buscar la particion montada de la sesion
-	mounted := GetMountedPartition(session.PartitionID)
-	if mounted == nil {
-		err := fmt.Errorf("no se encontro la particion montada con ID '%s'", session.PartitionID)
-		fmt.Printf("Error: %v.\n", err)
-		return err
-	}
+		//obtener sesion actual
+		session := GetCurrentSession()
+		if session == nil {
+			err := fmt.Errorf("no se pudo obtener la sesion actual")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	//crear el archivo
-	err := createFile(mounted, path, recursive, size, contentFile, session, opts)
-	if err != nil {
-		fmt.Printf("Error al crear el archivo '%s': %v\n", path, err)
-		return err
-	}
+		//buscar la particion montada de la sesion
+		mounted := GetMountedPartition(session.PartitionID)
+		if mounted == nil {
+			err := fmt.Errorf("no se encontro la particion montada con ID '%s'", session.PartitionID)
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	fmt.Printf("Archivo '%s' creado exitosamente.\n", path)
-	return nil
+		//crear el archivo
+		err := createFile(mounted, path, recursive, size, contentFile, session, opts)
+		if err != nil {
+			errMsg := fmt.Errorf("error al crear el archivo '%s': %v", path, err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+
+		outPrintf("Archivo '%s' creado exitosamente.\n", path)
+		return nil
+	})
 }
 
 // crear archivo con todas las validaciones
@@ -142,7 +149,7 @@ func createFile(mounted *MountedPartition, filePath string, recursive bool, size
 			if inputReader == nil {
 				inputReader = os.Stdin
 			}
-			fmt.Printf("El archivo '%s' ya existe. Desea sobrescribirlo? (s/n): ", filePath)
+			outPrintf("El archivo '%s' ya existe. Desea sobrescribirlo? (s/n): ", filePath)
 			line, readErr := bufio.NewReader(inputReader).ReadString('\n')
 			if readErr != nil && readErr != io.EOF {
 				_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
@@ -323,7 +330,7 @@ func createDirectory(file *os.File, superblock *structs.SuperBloque, parentInode
 		return -1, fmt.Errorf("error al agregar entrada al directorio padre: %v", err)
 	}
 
-	fmt.Printf("Directorio '%s' creado\n", dirName)
+	outPrintf("Directorio '%s' creado\n", dirName)
 	return newInodeIndex, nil
 }
 

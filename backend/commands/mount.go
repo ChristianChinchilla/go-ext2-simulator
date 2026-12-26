@@ -4,6 +4,7 @@ import (
 	"backend/structs"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,123 +24,139 @@ var diskCounters = make(map[string]int)
 var diskLetters = make(map[string]byte)
 
 func ExecuteMount(diskName string, name string) {
-	if name == "" {
-		fmt.Println("Error: el parámetro -name es obligatorio para mount.")
-		return
-	}
-	//asegurar que el nombre tiene extension .mia
-	if !strings.HasSuffix(strings.ToLower(diskName), ".mia") {
-		diskName += ".mia"
-	}
+	_ = RunMount(GetOutputWriter(), diskName, name)
+}
 
-	//buscar el disco dentro del directorio de discos
-	fullPath := filepath.Join(DisksDirectory, diskName)
+func RunMount(w io.Writer, diskName string, name string) error {
+	return WithOutputWriter(w, func() error {
+		if name == "" {
+			err := fmt.Errorf("el parametro -name es obligatorio para mount")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
+		//asegurar que el nombre tiene extension .mia
+		if !strings.HasSuffix(strings.ToLower(diskName), ".mia") {
+			diskName += ".mia"
+		}
 
-	//verificar que el archivo existe
-	if _, err := os.Stat(fullPath); os.IsNotExist(err) {
-		fmt.Printf("Error: El disco '%s' no existe en el directorio de discos.\n", diskName)
-		return
-	}
+		//buscar el disco dentro del directorio de discos
+		fullPath := filepath.Join(DisksDirectory, diskName)
 
-	//abrir el archivo del disco en modo lectura escritura
-	file, err := os.OpenFile(fullPath, os.O_RDWR, 0644)
-	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
-	}
-	defer file.Close()
+		//verificar que el archivo existe
+		if _, err := os.Stat(fullPath); os.IsNotExist(err) {
+			errMsg := fmt.Errorf("el disco '%s' no existe en el directorio de discos", diskName)
+			outPrintf("Error: %v.\n", errMsg)
+			return errMsg
+		}
 
-	//leer el mbr
-	var mbr structs.MBR
-	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
-	}
+		//abrir el archivo del disco en modo lectura escritura
+		file, err := os.OpenFile(fullPath, os.O_RDWR, 0644)
+		if err != nil {
+			errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+		defer file.Close()
 
-	//buscar la particion por nombre
-	var foundPartition *structs.Partition
-	var foundPartitionName string
-	var partitionIndex int = -1
+		//leer el mbr
+		var mbr structs.MBR
+		if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
+			errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
 
-	for i, partition := range mbr.Mbr_partitions {
-		if partition.Part_status != '0' {
-			partitionNameBytes := partition.Part_name[:]
-			nullIndex := len(partitionNameBytes)
-			for j, b := range partitionNameBytes {
-				if b == 0 {
-					nullIndex = j
-					break
+		//buscar la particion por nombre
+		var foundPartition *structs.Partition
+		var foundPartitionName string
+		var partitionIndex int = -1
+
+		for i, partition := range mbr.Mbr_partitions {
+			if partition.Part_status != '0' {
+				partitionNameBytes := partition.Part_name[:]
+				nullIndex := len(partitionNameBytes)
+				for j, b := range partitionNameBytes {
+					if b == 0 {
+						nullIndex = j
+						break
+					}
 				}
-			}
-			partitionName := strings.TrimSpace(string(partitionNameBytes[:nullIndex]))
+				partitionName := strings.TrimSpace(string(partitionNameBytes[:nullIndex]))
 
-			if strings.EqualFold(partitionName, name) || partitionName == name {
-				if partition.Part_type == 'P' {
-					partitionCopy := partition
-					foundPartition = &partitionCopy
-					foundPartitionName = partitionName
-					partitionIndex = i
-					break
-				} else {
-					fmt.Printf("Error: Solo se pueden montar particiones primarias. La partición '%s' es de tipo '%c'.\n", name, partition.Part_type)
-					return
+				if strings.EqualFold(partitionName, name) || partitionName == name {
+					if partition.Part_type == 'P' {
+						partitionCopy := partition
+						foundPartition = &partitionCopy
+						foundPartitionName = partitionName
+						partitionIndex = i
+						break
+					} else {
+						errMsg := fmt.Errorf("solo se pueden montar particiones primarias; la particion '%s' es de tipo '%c'", name, partition.Part_type)
+						outPrintf("Error: %v.\n", errMsg)
+						return errMsg
+					}
 				}
 			}
 		}
-	}
 
-	if foundPartition == nil {
-		fmt.Printf("Error: No se encontró la partición '%s' en el disco '%s'.\n", name, diskName)
-		return
-	}
-
-	//normalizar clave de disco para asociar letra y contador de forma consistente
-	diskKey := normalizeDiskKey(fullPath)
-
-	//verificar si la particion ya esta montada (insensible a mayusculas)
-	for _, mounted := range mountedPartitions {
-		if normalizeDiskKey(mounted.Path) == diskKey && strings.EqualFold(mounted.Name, foundPartitionName) {
-			fmt.Printf("Error: La particion '%s' del disco '%s' ya esta montada con ID '%s'.\n", foundPartitionName, diskName, mounted.ID)
-			return
+		if foundPartition == nil {
+			errMsg := fmt.Errorf("no se encontro la particion '%s' en el disco '%s'", name, diskName)
+			outPrintf("Error: %v.\n", errMsg)
+			return errMsg
 		}
-	}
 
-	//generar el id y correlativo evitando duplicados
-	id, err := generatePartitionID(diskKey)
-	if err != nil {
-		fmt.Printf("Error al generar ID de montaje: %v\n", err)
-		return
-	}
-	correlativo := generateCorrelativo()
+		//normalizar clave de disco para asociar letra y contador de forma consistente
+		diskKey := normalizeDiskKey(fullPath)
 
-	//actualizar la particion en el mbr del disco
-	mbr.Mbr_partitions[partitionIndex].Part_correlative = int64(correlativo)
-	copy(mbr.Mbr_partitions[partitionIndex].Part_id[:], []byte(id))
+		//verificar si la particion ya esta montada (insensible a mayusculas)
+		for _, mounted := range mountedPartitions {
+			if normalizeDiskKey(mounted.Path) == diskKey && strings.EqualFold(mounted.Name, foundPartitionName) {
+				errMsg := fmt.Errorf("la particion '%s' del disco '%s' ya esta montada con ID '%s'", foundPartitionName, diskName, mounted.ID)
+				outPrintf("Error: %v.\n", errMsg)
+				return errMsg
+			}
+		}
 
-	//escribir el mbr actualizado de vuelta al disco
-	file.Seek(0, 0)
-	if err := binary.Write(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al actualizar el MBR: %v\n", err)
-		return
-	}
+		//generar el id y correlativo evitando duplicados
+		id, err := generatePartitionID(diskKey)
+		if err != nil {
+			errMsg := fmt.Errorf("error al generar ID de montaje: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+		correlativo := generateCorrelativo()
 
-	//crear la entrada de particion montada
-	mountedPartition := MountedPartition{
-		ID:   id,
-		Path: fullPath,
-		Name: foundPartitionName,
-		Size: foundPartition.Part_s,
-	}
+		//actualizar la particion en el mbr del disco
+		mbr.Mbr_partitions[partitionIndex].Part_correlative = int64(correlativo)
+		copy(mbr.Mbr_partitions[partitionIndex].Part_id[:], []byte(id))
 
-	//agregar a la lista de particiones montadas
-	mountedPartitions = append(mountedPartitions, mountedPartition)
+		//escribir el mbr actualizado de vuelta al disco
+		file.Seek(0, 0)
+		if err := binary.Write(file, binary.LittleEndian, &mbr); err != nil {
+			errMsg := fmt.Errorf("error al actualizar el MBR: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
 
-	//mostrar mensaje de exito
-	fmt.Printf("Partición '%s' montada exitosamente.\n", name)
-	fmt.Printf("   Disco: %s\n", diskName)
-	fmt.Printf("   ID asignado: %s\n", id)
-	fmt.Printf("   Correlativo: %d\n", correlativo)
-	fmt.Printf("   Tamaño: %d bytes\n", foundPartition.Part_s)
+		//crear la entrada de particion montada
+		mountedPartition := MountedPartition{
+			ID:   id,
+			Path: fullPath,
+			Name: foundPartitionName,
+			Size: foundPartition.Part_s,
+		}
+
+		//agregar a la lista de particiones montadas
+		mountedPartitions = append(mountedPartitions, mountedPartition)
+
+		//mostrar mensaje de exito
+		outPrintf("Particion '%s' montada exitosamente.\n", foundPartitionName)
+		outPrintf("   Disco: %s\n", diskName)
+		outPrintf("   ID asignado: %s\n", id)
+		outPrintf("   Correlativo: %d\n", correlativo)
+		outPrintf("   Tamano: %d bytes\n", foundPartition.Part_s)
+		return nil
+	})
 }
 
 // generar correlativo secuencial
@@ -189,18 +206,25 @@ func getLetterForDisk(diskKey string) (byte, error) {
 }
 
 func ExecuteMounted() {
-	if len(mountedPartitions) == 0 {
-		fmt.Println("No hay particiones montadas.")
-		return
-	}
+	_ = RunMounted(GetOutputWriter())
+}
 
-	fmt.Println("Particiones montadas:")
-	for _, mounted := range mountedPartitions {
-		fmt.Printf("ID: %s\n", mounted.ID)
-		fmt.Printf("Nombre: %s\n", mounted.Name)
-		fmt.Printf("Ruta: %s\n", mounted.Path)
-		fmt.Println("-------------------------")
-	}
+func RunMounted(w io.Writer) error {
+	return WithOutputWriter(w, func() error {
+		if len(mountedPartitions) == 0 {
+			outPrintln("No hay particiones montadas.")
+			return nil
+		}
+
+		outPrintln("Particiones montadas:")
+		for _, mounted := range mountedPartitions {
+			outPrintf("ID: %s\n", mounted.ID)
+			outPrintf("Nombre: %s\n", mounted.Name)
+			outPrintf("Ruta: %s\n", mounted.Path)
+			outPrintln("-------------------------")
+		}
+		return nil
+	})
 }
 
 // funcion para obtener una particion montada por id

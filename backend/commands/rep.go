@@ -4,6 +4,7 @@ import (
 	"backend/structs"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,88 +179,103 @@ func calculateDiskStructure(mbr structs.MBR, totalSize int64) []DiskSegment {
 }
 
 func ExecuteRep(name string, path string, id string, pathFileLs string) {
+	_ = RunRep(GetOutputWriter(), name, path, id, pathFileLs)
+}
 
-	if name == "" {
-		fmt.Println("Error: El parámetro -name es obligatorio")
-		return
-	}
-	if path == "" {
-		fmt.Println("Error: El parámetro -path es obligatorio")
-		return
-	}
-	if id == "" {
-		fmt.Println("Error: El parámetro -id es obligatorio")
-		return
-	}
-
-	validReports := []string{"mbr", "disk", "inode", "block", "bm_inode", "bm_block", "tree", "sb", "file", "ls"}
-	name = strings.ToLower(name)
-	isValid := false
-	for _, valid := range validReports {
-		if name == valid {
-			isValid = true
-			break
+func RunRep(w io.Writer, name string, path string, id string, pathFileLs string) error {
+	return WithOutputWriter(w, func() error {
+		if name == "" {
+			err := fmt.Errorf("el parametro -name es obligatorio")
+			outPrintf("Error: %v\n", err)
+			return err
 		}
-	}
+		if path == "" {
+			err := fmt.Errorf("el parametro -path es obligatorio")
+			outPrintf("Error: %v\n", err)
+			return err
+		}
+		if id == "" {
+			err := fmt.Errorf("el parametro -id es obligatorio")
+			outPrintf("Error: %v\n", err)
+			return err
+		}
 
-	if !isValid {
-		fmt.Printf("Error: Tipo de reporte '%s' no válido. Tipos válidos: %s\n", name, strings.Join(validReports, ", "))
-		return
-	}
+		validReports := []string{"mbr", "disk", "inode", "block", "bm_inode", "bm_block", "tree", "sb", "file", "ls"}
+		name = strings.ToLower(name)
+		isValid := false
+		for _, valid := range validReports {
+			if name == valid {
+				isValid = true
+				break
+			}
+		}
 
-	mountedPartition := GetMountedPartition(id)
-	if mountedPartition == nil {
-		fmt.Printf("Error: No se encontró una partición montada con ID '%s'\n", id)
-		return
-	}
+		if !isValid {
+			err := fmt.Errorf("tipo de reporte '%s' no valido; tipos validos: %s", name, strings.Join(validReports, ", "))
+			outPrintf("Error: %v\n", err)
+			return err
+		}
 
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		fmt.Printf("Error al crear directorio: %v\n", err)
-		return
-	}
+		mountedPartition := GetMountedPartition(id)
+		if mountedPartition == nil {
+			err := fmt.Errorf("no se encontro una particion montada con ID '%s'", id)
+			outPrintf("Error: %v\n", err)
+			return err
+		}
 
-	switch name {
-	case "mbr":
-		generateMBRReport(mountedPartition.Path, path)
-	case "disk":
-		generateDiskReport(mountedPartition.Path, path)
-	case "inode":
-		generateInodeReport(mountedPartition, path)
-	case "block":
-		generateBlockReport(mountedPartition, path)
-	case "bm_inode":
-		generateBitmapInodeReport(mountedPartition, path)
-	case "bm_block":
-		generateBitmapBlockReport(mountedPartition, path)
-	case "tree":
-		generateTreeReport(mountedPartition, path)
-	case "sb":
-		generateSuperBlockReport(mountedPartition, path)
-	case "file":
-		generateFileReport(mountedPartition, path, pathFileLs)
-	case "ls":
-		generateLsReport(mountedPartition, path, pathFileLs)
-	}
+		dir := filepath.Dir(path)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			errMsg := fmt.Errorf("error al crear directorio: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+
+		switch name {
+		case "mbr":
+			return generateMBRReport(mountedPartition.Path, path)
+		case "disk":
+			return generateDiskReport(mountedPartition.Path, path)
+		case "inode":
+			return generateInodeReport(mountedPartition, path)
+		case "block":
+			return generateBlockReport(mountedPartition, path)
+		case "bm_inode":
+			return generateBitmapInodeReport(mountedPartition, path)
+		case "bm_block":
+			return generateBitmapBlockReport(mountedPartition, path)
+		case "tree":
+			return generateTreeReport(mountedPartition, path)
+		case "sb":
+			return generateSuperBlockReport(mountedPartition, path)
+		case "file":
+			return generateFileReport(mountedPartition, path, pathFileLs)
+		case "ls":
+			return generateLsReport(mountedPartition, path, pathFileLs)
+		default:
+			return fmt.Errorf("tipo de reporte '%s' no soportado", name)
+		}
+	})
 }
 
 // genera el reporte del MBR
-func generateMBRReport(diskPath string, outputPath string) {
+func generateMBRReport(diskPath string, outputPath string) error {
 	file, err := os.Open(diskPath)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 
 	mbr, err := readMBRMixed(file)
 	if err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	htmlContent := generateMBRHTML(mbr, diskPath)
-	generateHTMLReport(htmlContent, outputPath, "MBR")
+	return generateHTMLReport(htmlContent, outputPath, "MBR")
 }
 
 func readMBRMixed(file *os.File) (structs.MBR, error) {
@@ -318,48 +334,53 @@ func readSuperBlockMixed(file *os.File, partitionStart int64) (structs.SuperBloq
 
 	//verificar que los contadores sean consistentes
 	if superblock.S_free_inodes_count > superblock.S_inodes_count {
-		fmt.Printf("Advertencia: inodos libres (%d) > total (%d)\n",
+		outPrintf("Advertencia: inodos libres (%d) > total (%d)\n",
 			superblock.S_free_inodes_count, superblock.S_inodes_count)
 	}
 
 	return superblock, nil
 }
 
-func generateDiskReport(diskPath string, outputPath string) {
+func generateDiskReport(diskPath string, outputPath string) error {
 	file, err := os.Open(diskPath)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 
 	fileInfo, err := file.Stat()
 	if err != nil {
-		fmt.Printf("Error al obtener información del archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al obtener informacion del archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	mbr, err := readMBRMixed(file)
 	if err != nil {
-		fmt.Printf(" Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	htmlContent := generateDiskHTML(mbr, diskPath, fileInfo)
-	generateHTMLReport(htmlContent, outputPath, "DISK")
+	return generateHTMLReport(htmlContent, outputPath, "DISK")
 }
 
-func generateSuperBlockReport(partition *MountedPartition, outputPath string) {
+func generateSuperBlockReport(partition *MountedPartition, outputPath string) error {
 	file, err := os.Open(partition.Path)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 
 	var mbr structs.MBR
 	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	var partitionStart int64
@@ -380,35 +401,39 @@ func generateSuperBlockReport(partition *MountedPartition, outputPath string) {
 	}
 
 	if !found {
-		fmt.Printf("Error: No se encontró la partición '%s'\n", mountedName)
-		return
+		errMsg := fmt.Errorf("no se encontro la particion '%s'", mountedName)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	// Leer superbloque
 	superblock, err := readSuperBlockMixed(file, partitionStart)
 	if err != nil {
-		fmt.Printf(" Error al leer el superbloque: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el superbloque: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	htmlContent := generateSuperBlockHTML(superblock, partition.Name, partition.Path)
-	generateHTMLReport(htmlContent, outputPath, "SUPERBLOCK")
+	return generateHTMLReport(htmlContent, outputPath, "SUPERBLOCK")
 }
 
-func generateInodeReport(partition *MountedPartition, outputPath string) {
+func generateInodeReport(partition *MountedPartition, outputPath string) error {
 
 	file, err := os.Open(partition.Path)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 
-	//leer MBR para encontrar la partición
+	//leer MBR para encontrar la particion
 	var mbr structs.MBR
 	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf(" Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	var partitionStart int64
@@ -433,44 +458,48 @@ func generateInodeReport(partition *MountedPartition, outputPath string) {
 		for i, part := range mbr.Mbr_partitions {
 			if part.Part_status != '0' && part.Part_status != 0 {
 				partitionName := strings.TrimSpace(strings.TrimRight(string(part.Part_name[:]), "\x00"))
-				fmt.Printf("   %d: '%s' (inicio: %d, tamaño: %d)\n",
+				outPrintf("   %d: '%s' (inicio: %d, tamano: %d)\n",
 					i+1, partitionName, part.Part_start, part.Part_s)
 			}
 		}
-		return
+		return fmt.Errorf("no se encontro la particion '%s'", mountedName)
 	}
 	superblock, err := readSuperBlockMixed(file, partitionStart)
 	if err != nil {
-		fmt.Printf("Error al leer el superbloque: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el superbloque: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	if superblock.S_inodes_count <= 0 || superblock.S_inodes_count > 1000000 {
 
-		//intentar lectura estándar del superbloque
+		//intentar lectura estandar del superbloque
 		file.Seek(partitionStart, 0)
 		if err := binary.Read(file, binary.LittleEndian, &superblock); err != nil {
-			fmt.Printf("Error al leer superbloque con LittleEndian: %v\n", err)
-			return
+			errMsg := fmt.Errorf("error al leer superbloque con LittleEndian: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
 		}
 	}
 
 	htmlContent := generateInodeHTML(file, superblock, partition.Name)
-	generateHTMLReport(htmlContent, outputPath, "INODE")
+	return generateHTMLReport(htmlContent, outputPath, "INODE")
 }
 
-func generateBlockReport(partition *MountedPartition, outputPath string) {
+func generateBlockReport(partition *MountedPartition, outputPath string) error {
 	file, err := os.Open(partition.Path)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 
 	var mbr structs.MBR
 	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	var partitionStart int64
@@ -491,35 +520,39 @@ func generateBlockReport(partition *MountedPartition, outputPath string) {
 	}
 
 	if !found {
-		fmt.Printf("Error: No se encontró la partición '%s'\n", mountedName)
-		return
+		errMsg := fmt.Errorf("no se encontro la particion '%s'", mountedName)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	//leer superbloque
 	superblock, err := readSuperBlockMixed(file, partitionStart)
 	if err != nil {
-		fmt.Printf("Error al leer el superbloque: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el superbloque: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	htmlContent := generateBlockHTML(file, superblock, partition.Name)
-	generateHTMLReport(htmlContent, outputPath, "BLOCK")
+	return generateHTMLReport(htmlContent, outputPath, "BLOCK")
 }
 
 // genera el reporte del bitmap de inodos
-func generateBitmapInodeReport(partition *MountedPartition, outputPath string) {
+func generateBitmapInodeReport(partition *MountedPartition, outputPath string) error {
 	file, err := os.Open(partition.Path)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 
-	//leer MBR para encontrar la partición
+	//leer MBR para encontrar la particion
 	var mbr structs.MBR
 	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	var partitionStart int64
@@ -540,14 +573,16 @@ func generateBitmapInodeReport(partition *MountedPartition, outputPath string) {
 	}
 
 	if !found {
-		fmt.Printf("Error: No se encontró la partición '%s'\n", mountedName)
-		return
+		errMsg := fmt.Errorf("no se encontro la particion '%s'", mountedName)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	superblock, err := readSuperBlockMixed(file, partitionStart)
 	if err != nil {
-		fmt.Printf("Error al leer el superbloque: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el superbloque: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	txtContent := generateBitmapInodeTxt(file, superblock, partition.Name)
@@ -558,25 +593,29 @@ func generateBitmapInodeReport(partition *MountedPartition, outputPath string) {
 
 	//escribir archivo de texto
 	if err := os.WriteFile(outputPath, []byte(txtContent), 0644); err != nil {
-		fmt.Printf("Error al escribir archivo TXT: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al escribir archivo TXT: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
-	fmt.Printf("Reporte BITMAP_INODE generado: %s\n", outputPath)
+	outPrintf("Reporte BITMAP_INODE generado: %s\n", outputPath)
+	return nil
 }
 
 // generateBitmapBlockReport genera el reporte del bitmap de bloques
-func generateBitmapBlockReport(partition *MountedPartition, outputPath string) {
+func generateBitmapBlockReport(partition *MountedPartition, outputPath string) error {
 	file, err := os.Open(partition.Path)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 	var mbr structs.MBR
 	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	var partitionStart int64
@@ -597,15 +636,17 @@ func generateBitmapBlockReport(partition *MountedPartition, outputPath string) {
 	}
 
 	if !found {
-		fmt.Printf("Error: No se encontró la partición '%s'\n", mountedName)
-		return
+		errMsg := fmt.Errorf("no se encontro la particion '%s'", mountedName)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	//leer superbloque
 	superblock, err := readSuperBlockMixed(file, partitionStart)
 	if err != nil {
-		fmt.Printf(" Error al leer el superbloque: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el superbloque: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	txtContent := generateBitmapBlockTxt(file, superblock, partition.Name)
@@ -615,25 +656,29 @@ func generateBitmapBlockReport(partition *MountedPartition, outputPath string) {
 	}
 
 	if err := os.WriteFile(outputPath, []byte(txtContent), 0644); err != nil {
-		fmt.Printf(" Error al escribir archivo TXT: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al escribir archivo TXT: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
-	fmt.Printf("Reporte BITMAP_BLOCK generado: %s\n", outputPath)
+	outPrintf("Reporte BITMAP_BLOCK generado: %s\n", outputPath)
+	return nil
 }
 
-func generateTreeReport(partition *MountedPartition, outputPath string) {
+func generateTreeReport(partition *MountedPartition, outputPath string) error {
 	file, err := os.Open(partition.Path)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 
 	var mbr structs.MBR
 	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	var partitionStart int64
@@ -655,38 +700,43 @@ func generateTreeReport(partition *MountedPartition, outputPath string) {
 	}
 
 	if !found {
-		fmt.Printf("Error: No se encontró la partición '%s'\n", mountedName)
-		return
+		errMsg := fmt.Errorf("no se encontro la particion '%s'", mountedName)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	//leer superbloque
 	superblock, err := readSuperBlockMixed(file, partitionStart)
 	if err != nil {
-		fmt.Printf("Error al leer el superbloque: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el superbloque: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	htmlContent := generateTreeHTML(file, superblock, partition.Name)
-	generateHTMLReport(htmlContent, outputPath, "TREE")
+	return generateHTMLReport(htmlContent, outputPath, "TREE")
 }
 
-func generateFileReport(partition *MountedPartition, outputPath string, filePath string) {
+func generateFileReport(partition *MountedPartition, outputPath string, filePath string) error {
 	if filePath == "" {
-		fmt.Println("Error: El parámetro -path_file_ls es obligatorio para el reporte 'file'")
-		return
+		err := fmt.Errorf("el parametro -path_file_ls es obligatorio para el reporte 'file'")
+		outPrintf("Error: %v\n", err)
+		return err
 	}
 
 	file, err := os.Open(partition.Path)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 
 	var mbr structs.MBR
 	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	var partitionStart int64
@@ -707,15 +757,17 @@ func generateFileReport(partition *MountedPartition, outputPath string, filePath
 	}
 
 	if !found {
-		fmt.Printf("Error: No se encontró la partición '%s'\n", mountedName)
-		return
+		errMsg := fmt.Errorf("no se encontro la particion '%s'", mountedName)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	//leer superbloque
 	superblock, err := readSuperBlockMixed(file, partitionStart)
 	if err != nil {
-		fmt.Printf("Error al leer el superbloque: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el superbloque: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	//generar contenido del archivo
@@ -728,29 +780,33 @@ func generateFileReport(partition *MountedPartition, outputPath string, filePath
 
 	//escribir archivo de texto
 	if err := os.WriteFile(outputPath, []byte(txtContent), 0644); err != nil {
-		fmt.Printf("Error al escribir archivo TXT: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al escribir archivo TXT: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
-	fmt.Printf(" Reporte FILE generado: %s\n", outputPath)
+	outPrintf("Reporte FILE generado: %s\n", outputPath)
+	return nil
 }
 
-func generateLsReport(partition *MountedPartition, outputPath string, dirPath string) {
+func generateLsReport(partition *MountedPartition, outputPath string, dirPath string) error {
 	if dirPath == "" {
 		dirPath = "/"
 	}
 
 	file, err := os.Open(partition.Path)
 	if err != nil {
-		fmt.Printf("Error al abrir el archivo: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 	defer file.Close()
 
 	var mbr structs.MBR
 	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	var partitionStart int64
@@ -771,19 +827,21 @@ func generateLsReport(partition *MountedPartition, outputPath string, dirPath st
 	}
 
 	if !found {
-		fmt.Printf("Error: No se encontró la partición '%s'\n", mountedName)
-		return
+		errMsg := fmt.Errorf("no se encontro la particion '%s'", mountedName)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	// Leer superbloque
 	superblock, err := readSuperBlockMixed(file, partitionStart)
 	if err != nil {
-		fmt.Printf("Error al leer el superbloque: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al leer el superbloque: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
 	htmlContent := generateLsHTML(file, superblock, dirPath, partition.Name)
-	generateHTMLReport(htmlContent, outputPath, "LS")
+	return generateHTMLReport(htmlContent, outputPath, "LS")
 }
 
 func readEBRs(diskPath string, extendedPartition structs.Partition) []structs.EBR {
@@ -791,7 +849,7 @@ func readEBRs(diskPath string, extendedPartition structs.Partition) []structs.EB
 
 	file, err := os.Open(diskPath)
 	if err != nil {
-		fmt.Printf("Error al abrir disco para leer EBRs: %v\n", err)
+		outPrintf("Error al abrir disco para leer EBRs: %v\n", err)
 		return ebrs
 	}
 	defer file.Close()
@@ -804,7 +862,7 @@ func readEBRs(diskPath string, extendedPartition structs.Partition) []structs.EB
 
 		var ebr structs.EBR
 		if err := binary.Read(file, binary.LittleEndian, &ebr); err != nil {
-			fmt.Printf("Error al leer EBR en posición %d: %v\n", currentPos, err)
+			outPrintf("Error al leer EBR en posicion %d: %v\n", currentPos, err)
 			break
 		}
 
@@ -815,7 +873,7 @@ func readEBRs(diskPath string, extendedPartition structs.Partition) []structs.EB
 		currentPos = ebr.PartNext
 
 		if len(ebrs) > 10 {
-			fmt.Println(" Demasiados EBRs, posible bucle infinito")
+			outPrintln("Demasiados EBRs, posible bucle infinito")
 			break
 		}
 	}
@@ -824,20 +882,22 @@ func readEBRs(diskPath string, extendedPartition structs.Partition) []structs.EB
 }
 
 // genera el archivo HTML con estilos modernos
-func generateHTMLReport(htmlContent string, outputPath string, reportType string) {
-	// Asegurar extensión .html
+func generateHTMLReport(htmlContent string, outputPath string, reportType string) error {
+	// Asegurar extension .html
 	if !strings.HasSuffix(strings.ToLower(outputPath), ".html") {
 		outputPath = strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".html"
 	}
 
 	//escribir contenido HTML
 	if err := os.WriteFile(outputPath, []byte(htmlContent), 0644); err != nil {
-		fmt.Printf("Error al escribir archivo HTML: %v\n", err)
-		return
+		errMsg := fmt.Errorf("error al escribir archivo HTML: %v", err)
+		outPrintf("Error: %v\n", errMsg)
+		return errMsg
 	}
 
-	fmt.Printf("Reporte %s generado: %s\n", reportType, outputPath)
-	fmt.Printf("Abre en tu navegador: file://%s\n", outputPath)
+	outPrintf("Reporte %s generado: %s\n", reportType, outputPath)
+	outPrintf("Abre en tu navegador: file://%s\n", outputPath)
+	return nil
 }
 
 func generateMBRHTML(mbr structs.MBR, diskPath string) string {
@@ -2742,7 +2802,7 @@ func readInodeBitmap(file *os.File, superblock structs.SuperBloque) []byte {
 	bitmapData := make([]byte, bitmapSizeBytes)
 	_, err := file.Read(bitmapData)
 	if err != nil {
-		fmt.Printf("⚠️  Error al leer bitmap de inodos: %v\n", err)
+		outPrintf("Error al leer bitmap de inodos: %v\n", err)
 		return bitmapData
 	}
 
@@ -2856,7 +2916,7 @@ func readBlockBitmap(file *os.File, superblock structs.SuperBloque) []byte {
 	bitmapData := make([]byte, bitmapSizeBytes)
 	_, err := file.Read(bitmapData)
 	if err != nil {
-		fmt.Printf("Error al leer bitmap de bloques: %v\n", err)
+		outPrintf("Error al leer bitmap de bloques: %v\n", err)
 		return bitmapData
 	}
 

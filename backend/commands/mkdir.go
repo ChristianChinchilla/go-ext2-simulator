@@ -4,6 +4,7 @@ import (
 	"backend/structs"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -11,39 +12,50 @@ import (
 )
 
 func ExecuteMkdir(path string, parents bool) {
-	//verificar sesion activa
-	if !RequireActiveSession() {
-		return
-	}
+	_ = RunMkdir(GetOutputWriter(), path, parents)
+}
 
-	//validar parametros obligatorios
-	if path == "" {
-		fmt.Println("Error: el parámetro -path es obligatorio para mkdir.")
-		return
-	}
+func RunMkdir(w io.Writer, path string, parents bool) error {
+	return WithOutputWriter(w, func() error {
+		//verificar sesion activa
+		if err := RequireActiveSessionErr(); err != nil {
+			return err
+		}
 
-	//obtener sesion actual
-	session := GetCurrentSession()
-	if session == nil {
-		fmt.Println("Error: No se pudo obtener la sesión actual.")
-		return
-	}
+		//validar parametros obligatorios
+		if path == "" {
+			err := fmt.Errorf("el parametro -path es obligatorio para mkdir")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	//buscar la particion montada de la sesion
-	mounted := GetMountedPartition(session.PartitionID)
-	if mounted == nil {
-		fmt.Printf("Error: No se encontró la partición montada con ID '%s'.\n", session.PartitionID)
-		return
-	}
+		//obtener sesion actual
+		session := GetCurrentSession()
+		if session == nil {
+			err := fmt.Errorf("no se pudo obtener la sesion actual")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	//crear el directorio
-	err := createDirectoryPath(mounted, path, parents, session)
-	if err != nil {
-		fmt.Printf("Error al crear el directorio '%s': %v\n", path, err)
-		return
-	}
+		//buscar la particion montada de la sesion
+		mounted := GetMountedPartition(session.PartitionID)
+		if mounted == nil {
+			err := fmt.Errorf("no se encontro la particion montada con ID '%s'", session.PartitionID)
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	fmt.Printf("Directorio '%s' creado exitosamente.\n", path)
+		//crear el directorio
+		err := createDirectoryPath(mounted, path, parents, session)
+		if err != nil {
+			errMsg := fmt.Errorf("error al crear el directorio '%s': %v", path, err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+
+		outPrintf("Directorio '%s' creado exitosamente.\n", path)
+		return nil
+	})
 }
 
 // crear directorio con todas las validaciones
@@ -78,7 +90,7 @@ func createDirectoryPath(mounted *MountedPartition, dirPath string, parents bool
 
 	if exists {
 		//el directorio ya existe no hacer nada
-		fmt.Printf("El directorio '%s' ya existe.\n", dirPath)
+		outPrintf("El directorio '%s' ya existe.\n", dirPath)
 		return nil
 	}
 
@@ -260,7 +272,7 @@ func createDirectoryForMkdir(file *os.File, superblock *structs.SuperBloque, par
 		return -1, fmt.Errorf("error al agregar entrada al directorio padre: %v", err)
 	}
 
-	fmt.Printf("Directorio '%s' creado\n", dirName)
+	outPrintf("Directorio '%s' creado\n", dirName)
 	return newInodeIndex, nil
 }
 

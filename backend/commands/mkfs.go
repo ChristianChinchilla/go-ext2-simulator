@@ -4,6 +4,7 @@ import (
 	"backend/structs"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strings"
@@ -11,75 +12,60 @@ import (
 )
 
 func ExecuteMkfs(id string, formatType string) {
-	//normalizar el tipo de formateo
-	formatType = strings.ToLower(formatType)
-	if formatType == "" {
-		formatType = "full"
-	}
+	_ = RunMkfs(GetOutputWriter(), id, formatType)
+}
 
-	if formatType != "full" {
-		fmt.Printf("Error: Tipo de formateo '%s' no soportado. Use 'full'.\n", formatType)
-		return
-	}
-
-	fmt.Printf("Iniciando formateo %s de la partición...\n", strings.ToUpper(formatType))
-
-	//buscar la particion montada por id
-	mounted := GetMountedPartition(id)
-	if mounted == nil {
-		fmt.Printf("Error: No se encontró ninguna partición montada con ID '%s'.\n", id)
-		return
-	}
-
-	//debug informacion de la particion montada
-	fmt.Printf("Partición montada encontrada:\n")
-	fmt.Printf("   ID: %s\n", mounted.ID)
-	fmt.Printf("   Nombre: '%s'\n", mounted.Name)
-	fmt.Printf("   Ruta: %s\n", mounted.Path)
-	fmt.Printf("   Tamaño: %d bytes\n", mounted.Size)
-
-	//abrir el archivo del disco
-	file, err := os.OpenFile(mounted.Path, os.O_RDWR, 0644)
-	if err != nil {
-		fmt.Printf("Error al abrir el disco: %v\n", err)
-		return
-	}
-	defer file.Close()
-
-	//leer el mbr para obtener informacion de la particion
-	var mbr structs.MBR
-	if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
-		fmt.Printf("Error al leer el MBR: %v\n", err)
-		return
-	}
-
-	//encontrar la particion especifica
-	var partition *structs.Partition
-	for _, p := range mbr.Mbr_partitions {
-		if p.Part_status != '0' {
-			partitionNameBytes := p.Part_name[:]
-			nullIndex := len(partitionNameBytes)
-			for j, b := range partitionNameBytes {
-				if b == 0 {
-					nullIndex = j
-					break
-				}
-			}
-			partitionName := strings.TrimSpace(string(partitionNameBytes[:nullIndex]))
-
-			//usar comparacion mas flexible
-			if strings.EqualFold(partitionName, mounted.Name) || partitionName == mounted.Name {
-				partitionCopy := p
-				partition = &partitionCopy
-				break
-			}
+func RunMkfs(w io.Writer, id string, formatType string) error {
+	return WithOutputWriter(w, func() error {
+		//normalizar el tipo de formateo
+		formatType = strings.ToLower(formatType)
+		if formatType == "" {
+			formatType = "full"
 		}
-	}
 
-	if partition == nil {
-		fmt.Printf("Error: No se pudo encontrar la partición '%s'.\n", mounted.Name)
-		fmt.Printf("🔍 Particiones disponibles en el MBR:\n")
-		for i, p := range mbr.Mbr_partitions {
+		if formatType != "full" {
+			err := fmt.Errorf("tipo de formateo '%s' no soportado; use 'full'", formatType)
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
+
+		outPrintf("Iniciando formateo %s de la particion...\n", strings.ToUpper(formatType))
+
+		//buscar la particion montada por id
+		mounted := GetMountedPartition(id)
+		if mounted == nil {
+			err := fmt.Errorf("no se encontro ninguna particion montada con ID '%s'", id)
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
+
+		//informacion de la particion montada
+		outPrintf("Particion montada encontrada:\n")
+		outPrintf("   ID: %s\n", mounted.ID)
+		outPrintf("   Nombre: '%s'\n", mounted.Name)
+		outPrintf("   Ruta: %s\n", mounted.Path)
+		outPrintf("   Tamano: %d bytes\n", mounted.Size)
+
+		//abrir el archivo del disco
+		file, err := os.OpenFile(mounted.Path, os.O_RDWR, 0644)
+		if err != nil {
+			errMsg := fmt.Errorf("error al abrir el disco: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+		defer file.Close()
+
+		//leer el mbr para obtener informacion de la particion
+		var mbr structs.MBR
+		if err := binary.Read(file, binary.LittleEndian, &mbr); err != nil {
+			errMsg := fmt.Errorf("error al leer el MBR: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+
+		//encontrar la particion especifica
+		var partition *structs.Partition
+		for _, p := range mbr.Mbr_partitions {
 			if p.Part_status != '0' {
 				partitionNameBytes := p.Part_name[:]
 				nullIndex := len(partitionNameBytes)
@@ -90,44 +76,74 @@ func ExecuteMkfs(id string, formatType string) {
 					}
 				}
 				partitionName := strings.TrimSpace(string(partitionNameBytes[:nullIndex]))
-				fmt.Printf("   [%d] '%s' (status: %c, type: %c)\n", i, partitionName, p.Part_status, p.Part_type)
+
+				//usar comparacion mas flexible
+				if strings.EqualFold(partitionName, mounted.Name) || partitionName == mounted.Name {
+					partitionCopy := p
+					partition = &partitionCopy
+					break
+				}
 			}
 		}
-		return
-	}
 
-	//calcular el numero de estructuras segun la formula ext2
-	n := calculateEXT2Structures(partition.Part_s)
-	if n <= 0 {
-		fmt.Printf("Error: La particion '%s' (%d bytes) es demasiado pequena para formatear en EXT2.\n", mounted.Name, partition.Part_s)
-		return
-	}
+		if partition == nil {
+			errMsg := fmt.Errorf("no se pudo encontrar la particion '%s'", mounted.Name)
+			outPrintf("Error: %v.\n", errMsg)
+			outPrintf("Particiones disponibles en el MBR:\n")
+			for i, p := range mbr.Mbr_partitions {
+				if p.Part_status != '0' {
+					partitionNameBytes := p.Part_name[:]
+					nullIndex := len(partitionNameBytes)
+					for j, b := range partitionNameBytes {
+						if b == 0 {
+							nullIndex = j
+							break
+						}
+					}
+					partitionName := strings.TrimSpace(string(partitionNameBytes[:nullIndex]))
+					outPrintf("   [%d] '%s' (status: %c, type: %c)\n", i, partitionName, p.Part_status, p.Part_type)
+				}
+			}
+			return errMsg
+		}
 
-	fmt.Printf("Calculando estructuras EXT2 para partición de %d bytes...\n", partition.Part_s)
-	fmt.Printf("   - Número de inodos: %d\n", n)
-	fmt.Printf("   - Número de bloques: %d\n", n*3)
+		//calcular el numero de estructuras segun la formula ext2
+		n := calculateEXT2Structures(partition.Part_s)
+		if n <= 0 {
+			errMsg := fmt.Errorf("la particion '%s' (%d bytes) es demasiado pequena para formatear en EXT2", mounted.Name, partition.Part_s)
+			outPrintf("Error: %v.\n", errMsg)
+			return errMsg
+		}
 
-	//crear el superbloque
-	superblock := createSuperblock(n, partition.Part_s, partition.Part_start)
+		outPrintf("Calculando estructuras EXT2 para particion de %d bytes...\n", partition.Part_s)
+		outPrintf("   - Numero de inodos: %d\n", n)
+		outPrintf("   - Numero de bloques: %d\n", n*3)
 
-	//escribir las estructuras ext2 en la particion
-	if err := writeEXT2Structures(file, partition, superblock, n); err != nil {
-		fmt.Printf("Error al escribir estructuras EXT2: %v\n", err)
-		return
-	}
+		//crear el superbloque
+		superblock := createSuperblock(n, partition.Part_s, partition.Part_start)
 
-	//crear archivo users.txt en la raiz y sincronizar superbloque en disco
-	if err := createUsersFile(file, partition.Part_start, &superblock); err != nil {
-		fmt.Printf("Error al crear archivo users.txt: %v\n", err)
-		return
-	}
+		//escribir las estructuras ext2 en la particion
+		if err := writeEXT2Structures(file, partition, superblock, n); err != nil {
+			errMsg := fmt.Errorf("error al escribir estructuras EXT2: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
 
-	fmt.Printf("Sistema de archivos EXT2 creado exitosamente en partición '%s'.\n", mounted.Name)
-	fmt.Printf("   ID: %s\n", id)
-	fmt.Printf("   Tipo: %s\n", strings.ToUpper(formatType))
-	fmt.Printf("   Inodos: %d\n", n)
-	fmt.Printf("   Bloques: %d\n", n*3)
-	fmt.Printf("   Archivo users.txt creado en la raíz\n")
+		//crear archivo users.txt en la raiz y sincronizar superbloque en disco
+		if err := createUsersFile(file, partition.Part_start, &superblock); err != nil {
+			errMsg := fmt.Errorf("error al crear archivo users.txt: %v", err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+
+		outPrintf("Sistema de archivos EXT2 creado exitosamente en particion '%s'.\n", mounted.Name)
+		outPrintf("   ID: %s\n", id)
+		outPrintf("   Tipo: %s\n", strings.ToUpper(formatType))
+		outPrintf("   Inodos: %d\n", n)
+		outPrintf("   Bloques: %d\n", n*3)
+		outPrintf("   Archivo users.txt creado en la raiz\n")
+		return nil
+	})
 }
 
 // crear archivo users.txt en la raiz
@@ -220,7 +236,7 @@ func addFileToRootDirectory(file *os.File, superblock *structs.SuperBloque, file
 	copy(rootBlock.BContent[2].BName[:], []byte(fileName))
 	rootBlock.BContent[2].BInodo = inodeIndex
 
-	fmt.Printf("Archivo '%s' agregado en posicion 2\n", fileName)
+	outPrintf("Archivo '%s' agregado en posicion 2\n", fileName)
 
 	//escribir el bloque actualizado
 	file.Seek(superblock.S_block_start, 0)
