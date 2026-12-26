@@ -58,6 +58,12 @@ type SessionResponse struct {
 	Error            string `json:"error,omitempty"`
 }
 
+type ReportsListResponse struct {
+	Success bool                    `json:"success"`
+	Reports []commands.ReportRecord `json:"reports"`
+	Error   string                  `json:"error,omitempty"`
+}
+
 type httpServerApp struct {
 	wm *WorkspaceManager
 }
@@ -81,6 +87,8 @@ func newHTTPMuxWithManager(wm *WorkspaceManager) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/session", corsMiddleware(app.sessionHandler))
 	mux.HandleFunc("/execute", corsMiddleware(app.executeCommandHandler))
+	mux.HandleFunc("/reports", corsMiddleware(app.reportsListHandler))
+	mux.HandleFunc("/reports/", corsMiddleware(app.reportDetailHandler))
 	mux.HandleFunc("/health", corsMiddleware(healthHandler))
 	return mux
 }
@@ -232,7 +240,7 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, "+headerSessionID)
-			w.Header().Set("Access-Control-Expose-Headers", headerSessionID)
+			w.Header().Set("Access-Control-Expose-Headers", headerSessionID+", Content-Disposition")
 		}
 
 		if r.Method == http.MethodOptions {
@@ -384,6 +392,153 @@ func (a *httpServerApp) executeCommandHandler(w http.ResponseWriter, r *http.Req
 		}
 		sendJSONResponse(w, response, http.StatusOK)
 	}
+}
+
+// limpia un nombre de archivo para la cabecera Content-Disposition evitando caracteres peligrosos
+func sanitizeDownloadFilename(name string) string {
+	base := filepath.Base(strings.TrimSpace(name))
+	var b strings.Builder
+	for _, r := range base {
+		valid := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if valid {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	res := strings.Trim(b.String(), "._")
+	if res == "" {
+		return "reporte.txt"
+	}
+	return res
+}
+
+// handler para listar reportes generados en la sesion activa
+func (a *httpServerApp) reportsListHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		sendJSONResponse(w, ReportsListResponse{
+			Success: false,
+			Reports: []commands.ReportRecord{},
+			Error:   "metodo no permitido",
+		}, http.StatusMethodNotAllowed)
+		return
+	}
+
+	sessionID := strings.TrimSpace(r.Header.Get(headerSessionID))
+	if sessionID == "" {
+		sendJSONResponse(w, ReportsListResponse{
+			Success: false,
+			Reports: []commands.ReportRecord{},
+			Error:   "se requiere cabecera X-Session-ID valida",
+		}, http.StatusUnauthorized)
+		return
+	}
+
+	ws, release, err := a.wm.AcquireSession(sessionID)
+	if err != nil {
+		sendJSONResponse(w, ReportsListResponse{
+			Success: false,
+			Reports: []commands.ReportRecord{},
+			Error:   err.Error(),
+		}, http.StatusUnauthorized)
+		return
+	}
+	defer release()
+
+	reports := ws.Runtime.ListReports()
+	if reports == nil {
+		reports = []commands.ReportRecord{}
+	}
+
+	sendJSONResponse(w, ReportsListResponse{
+		Success: true,
+		Reports: reports,
+	}, http.StatusOK)
+}
+
+// handler para consultar o descargar un reporte por su identificador opaco dentro de la sesion activa
+func (a *httpServerApp) reportDetailHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		sendJSONResponse(w, CommandResponse{
+			Success: false,
+			Error:   "metodo no permitido",
+		}, http.StatusMethodNotAllowed)
+		return
+	}
+
+	sessionID := strings.TrimSpace(r.Header.Get(headerSessionID))
+	if sessionID == "" {
+		sendJSONResponse(w, CommandResponse{
+			Success: false,
+			Error:   "se requiere cabecera X-Session-ID valida",
+		}, http.StatusUnauthorized)
+		return
+	}
+
+	ws, release, err := a.wm.AcquireSession(sessionID)
+	if err != nil {
+		sendJSONResponse(w, CommandResponse{
+			Success: false,
+			Error:   err.Error(),
+		}, http.StatusUnauthorized)
+		return
+	}
+	defer release()
+
+	trimmed := strings.TrimPrefix(r.URL.Path, "/reports/")
+	parts := strings.Split(trimmed, "/")
+
+	var reportID string
+	download := false
+	switch len(parts) {
+	case 1:
+		reportID = parts[0]
+	case 2:
+		if parts[1] != "download" {
+			sendJSONResponse(w, CommandResponse{
+				Success: false,
+				Error:   "ruta de reporte invalida",
+			}, http.StatusBadRequest)
+			return
+		}
+		reportID = parts[0]
+		download = true
+	default:
+		sendJSONResponse(w, CommandResponse{
+			Success: false,
+			Error:   "ruta de reporte invalida",
+		}, http.StatusBadRequest)
+		return
+	}
+
+	rec, content, err := ws.Runtime.ReadReportByID(reportID)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, commands.ErrInvalidReportID) {
+			status = http.StatusBadRequest
+		} else if errors.Is(err, commands.ErrReportNotFound) {
+			status = http.StatusNotFound
+		}
+		sendJSONResponse(w, CommandResponse{
+			Success: false,
+			Error:   err.Error(),
+		}, status)
+		return
+	}
+
+	contentType := "text/plain; charset=utf-8"
+	if rec.Format == "html" {
+		contentType = "text/html; charset=utf-8"
+	}
+
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	if download {
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", sanitizeDownloadFilename(rec.Name)))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(content)
 }
 
 // handler para health check

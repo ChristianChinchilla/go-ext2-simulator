@@ -1,13 +1,37 @@
 package commands
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 )
+
+const reportIDByteLength = 16 // 128 bits -> 32 caracteres hexadecimales
+
+var (
+	ErrInvalidReportID = errors.New("identificador de reporte invalido")
+	ErrReportNotFound  = errors.New("reporte no encontrado en la sesion")
+)
+
+// metadatos seguros de un reporte generado dentro del espacio de trabajo
+type ReportRecord struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Type        string    `json:"type"`
+	Format      string    `json:"format"`
+	DisplayPath string    `json:"displayPath"`
+	SizeBytes   int64     `json:"sizeBytes"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+	filePath    string
+}
 
 // limites configurables de recursos por espacio de trabajo
 type WorkspaceLimits struct {
@@ -25,6 +49,10 @@ type RuntimeContext struct {
 	DiskCounters      map[string]int
 	DiskLetters       map[string]byte
 	CurrentSession    *Session
+
+	reportsMu    sync.RWMutex
+	reports      map[string]*ReportRecord
+	reportByPath map[string]string
 }
 
 var (
@@ -41,6 +69,8 @@ func NewRuntimeContext(disksDir, reportsDir, contentDir string, limits Workspace
 		Limits:       limits,
 		DiskCounters: make(map[string]int),
 		DiskLetters:  make(map[string]byte),
+		reports:      make(map[string]*ReportRecord),
+		reportByPath: make(map[string]string),
 	}
 }
 
@@ -219,4 +249,209 @@ func ValidateWorkspaceStorageForAdditionalBytes(additionalBytes int64, replacing
 		return fmt.Errorf("limite de almacenamiento del espacio de trabajo excedido (%d/%d bytes)", projected, limits.MaxStorageBytes)
 	}
 	return nil
+}
+
+func generateOpaqueReportID() (string, error) {
+	buf := make([]byte, reportIDByteLength)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("no se pudo generar identificador de reporte")
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// valida que el identificador de reporte sea hexadecimal en minusculas de longitud exacta
+func IsValidReportID(id string) bool {
+	if len(id) != reportIDByteLength*2 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeReportType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "mbr":
+		return "mbr"
+	case "disk":
+		return "disk"
+	case "superblock", "sb":
+		return "sb"
+	case "inode":
+		return "inode"
+	case "block":
+		return "block"
+	case "bitmap_inode", "bm_inode":
+		return "bm_inode"
+	case "bitmap_block", "bm_block":
+		return "bm_block"
+	case "tree":
+		return "tree"
+	case "file":
+		return "file"
+	case "ls":
+		return "ls"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+// registra o actualiza un reporte generado dentro del espacio de trabajo activo
+func registerGeneratedReport(reportType string, outputPath string, sizeBytes int64) {
+	if activeRuntime == nil {
+		return
+	}
+
+	reportsBaseAbs, err := filepath.Abs(activeRuntime.ReportsDir)
+	if err != nil {
+		return
+	}
+	absOutput, err := filepath.Abs(outputPath)
+	if err != nil || !isWithinDirectory(reportsBaseAbs, absOutput) {
+		return
+	}
+
+	relPath, err := filepath.Rel(reportsBaseAbs, absOutput)
+	if err != nil {
+		return
+	}
+	pathKey := strings.ToLower(filepath.ToSlash(relPath))
+	displayPath := filepath.ToSlash(filepath.Join("reports", relPath))
+
+	format := "txt"
+	if strings.HasSuffix(strings.ToLower(absOutput), ".html") {
+		format = "html"
+	}
+
+	activeRuntime.reportsMu.Lock()
+	defer activeRuntime.reportsMu.Unlock()
+
+	if activeRuntime.reports == nil {
+		activeRuntime.reports = make(map[string]*ReportRecord)
+	}
+	if activeRuntime.reportByPath == nil {
+		activeRuntime.reportByPath = make(map[string]string)
+	}
+
+	id, exists := activeRuntime.reportByPath[pathKey]
+	if !exists || !IsValidReportID(id) {
+		newID, genErr := generateOpaqueReportID()
+		if genErr != nil {
+			return
+		}
+		for activeRuntime.reports[newID] != nil {
+			newID, genErr = generateOpaqueReportID()
+			if genErr != nil {
+				return
+			}
+		}
+		id = newID
+		activeRuntime.reportByPath[pathKey] = id
+	}
+
+	activeRuntime.reports[id] = &ReportRecord{
+		ID:          id,
+		Name:        filepath.Base(absOutput),
+		Type:        normalizeReportType(reportType),
+		Format:      format,
+		DisplayPath: displayPath,
+		SizeBytes:   sizeBytes,
+		UpdatedAt:   time.Now().UTC(),
+		filePath:    absOutput,
+	}
+}
+
+// lista los reportes vigentes pertenecientes exclusivamente a este espacio de trabajo
+func (ctx *RuntimeContext) ListReports() []ReportRecord {
+	if ctx == nil {
+		return []ReportRecord{}
+	}
+
+	reportsBaseAbs, err := filepath.Abs(ctx.ReportsDir)
+	if err != nil {
+		return []ReportRecord{}
+	}
+
+	ctx.reportsMu.RLock()
+	records := make([]ReportRecord, 0, len(ctx.reports))
+	for _, rec := range ctx.reports {
+		if rec == nil || !isWithinDirectory(reportsBaseAbs, rec.filePath) {
+			continue
+		}
+		info, statErr := os.Lstat(rec.filePath)
+		if statErr != nil || info.IsDir() || isRestrictedFileMode(info.Mode()) {
+			continue
+		}
+		item := *rec
+		item.SizeBytes = info.Size()
+		item.filePath = ""
+		records = append(records, item)
+	}
+	ctx.reportsMu.RUnlock()
+
+	sort.Slice(records, func(i, j int) bool {
+		if !records[i].UpdatedAt.Equal(records[j].UpdatedAt) {
+			return records[i].UpdatedAt.After(records[j].UpdatedAt)
+		}
+		return records[i].DisplayPath < records[j].DisplayPath
+	})
+
+	return records
+}
+
+// lee de forma segura un reporte registrado por su identificador opaco dentro del workspace de la sesion
+func (ctx *RuntimeContext) ReadReportByID(reportID string) (ReportRecord, []byte, error) {
+	if !IsValidReportID(reportID) {
+		return ReportRecord{}, nil, ErrInvalidReportID
+	}
+	if ctx == nil {
+		return ReportRecord{}, nil, ErrReportNotFound
+	}
+
+	ctx.reportsMu.RLock()
+	rec, exists := ctx.reports[reportID]
+	var recCopy ReportRecord
+	var targetPath string
+	if exists && rec != nil {
+		recCopy = *rec
+		targetPath = rec.filePath
+	}
+	ctx.reportsMu.RUnlock()
+
+	if !exists || targetPath == "" {
+		return ReportRecord{}, nil, ErrReportNotFound
+	}
+
+	reportsBaseAbs, err := filepath.Abs(ctx.ReportsDir)
+	if err != nil || !isWithinDirectory(reportsBaseAbs, targetPath) {
+		return ReportRecord{}, nil, ErrReportNotFound
+	}
+
+	info, err := os.Lstat(targetPath)
+	if err != nil || info.IsDir() || isRestrictedFileMode(info.Mode()) {
+		return ReportRecord{}, nil, ErrReportNotFound
+	}
+
+	realBase := reportsBaseAbs
+	if resolved, evalErr := filepath.EvalSymlinks(reportsBaseAbs); evalErr == nil {
+		realBase = resolved
+	}
+	realTarget, err := filepath.EvalSymlinks(targetPath)
+	if err != nil || !isWithinDirectory(realBase, realTarget) {
+		return ReportRecord{}, nil, ErrReportNotFound
+	}
+
+	content, err := os.ReadFile(realTarget)
+	if err != nil {
+		return ReportRecord{}, nil, fmt.Errorf("no se pudo leer el reporte solicitado")
+	}
+
+	recCopy.SizeBytes = int64(len(content))
+	recCopy.filePath = ""
+	return recCopy, content, nil
 }
