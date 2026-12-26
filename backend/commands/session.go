@@ -30,8 +30,11 @@ func EndSession() {
 	currentSession = nil
 }
 
-// reinicia el estado en memoria de montajes y sesion activa
+// reinicia el estado en memoria de montajes y sesion activa de forma segura
 func ResetRuntimeState() {
+	executionMu.Lock()
+	defer executionMu.Unlock()
+
 	mountedPartitions = nil
 	diskCounters = make(map[string]int)
 	diskLetters = make(map[string]byte)

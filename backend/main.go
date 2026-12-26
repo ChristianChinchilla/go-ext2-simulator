@@ -38,15 +38,21 @@ func main() {
 	}
 }
 
-// servidor HTTP para el frontend
-func startHTTPServer(port string) {
-	http.HandleFunc("/execute", corsMiddleware(executeCommandHandler))
-	http.HandleFunc("/health", corsMiddleware(healthHandler))
+// construye el multiplexor HTTP para la API local
+func newHTTPMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/execute", corsMiddleware(executeCommandHandler))
+	mux.HandleFunc("/health", corsMiddleware(healthHandler))
+	return mux
+}
 
+// servidor HTTP para el frontend (vinculado exclusivamente a localhost)
+func startHTTPServer(port string) {
+	addr := "127.0.0.1:" + port
 	fmt.Printf("Servidor ExtreamFS iniciado en http://localhost:%s\n", port)
 	fmt.Println("Esperando comandos desde el frontend...")
 
-	log.Fatal(http.ListenAndServe(":"+port, nil))
+	log.Fatal(http.ListenAndServe(addr, newHTTPMux()))
 }
 
 // middleware para CORS

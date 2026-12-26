@@ -4,12 +4,22 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 )
 
-var outputWriter io.Writer = os.Stdout
+var (
+	executionMu  sync.Mutex
+	outputWriter io.Writer = os.Stdout
+)
 
 // configura el destino de escritura para la salida de los comandos
 func SetOutputWriter(w io.Writer) {
+	executionMu.Lock()
+	defer executionMu.Unlock()
+	setOutputWriterLocked(w)
+}
+
+func setOutputWriterLocked(w io.Writer) {
 	if w == nil {
 		outputWriter = os.Stdout
 		return
@@ -17,7 +27,7 @@ func SetOutputWriter(w io.Writer) {
 	outputWriter = w
 }
 
-// retorna el destino de escritura activo
+// retorna el destino de escritura activo (debe llamarse bajo executionMu o desde flujo serializado)
 func GetOutputWriter() io.Writer {
 	if outputWriter == nil {
 		return os.Stdout
@@ -25,10 +35,13 @@ func GetOutputWriter() io.Writer {
 	return outputWriter
 }
 
-// ejecuta una funcion enviando toda la salida del paquete al io.Writer indicado
+// serializa la ejecucion de un comando protegiendo estado compartido, salida y discos virtuales
 func WithOutputWriter(w io.Writer, fn func() error) error {
+	executionMu.Lock()
+	defer executionMu.Unlock()
+
 	prev := outputWriter
-	SetOutputWriter(w)
+	setOutputWriterLocked(w)
 	defer func() {
 		outputWriter = prev
 	}()

@@ -4,10 +4,12 @@ import (
 	"backend/commands"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -197,5 +199,193 @@ func TestHTTPExecuteHandlesCommentsAndInlineComments(t *testing.T) {
 	inlineResp := execHTTPCommandForTest(t, "mkdisk -size=1 -unit=M -fit=FF # comentario inline")
 	if !inlineResp.Success {
 		t.Fatalf("un comando con comentario inline debe ejecutarse correctamente: %+v", inlineResp)
+	}
+}
+
+func postExecuteOverNetwork(client *http.Client, baseURL, cmd string) (CommandResponse, error) {
+	payload, err := json.Marshal(CommandRequest{Command: cmd})
+	if err != nil {
+		return CommandResponse{}, err
+	}
+	resp, err := client.Post(baseURL+"/execute", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return CommandResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	var out CommandResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return CommandResponse{}, err
+	}
+	return out, nil
+}
+
+func TestHTTPConcurrentMountsAndOutputIsolation(t *testing.T) {
+	t.Chdir(t.TempDir())
+	commands.ResetRuntimeState()
+	t.Cleanup(commands.ResetRuntimeState)
+
+	server := httptest.NewServer(newHTTPMux())
+	defer server.Close()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// preparar disco con 4 particiones primarias
+	setupCmds := []string{
+		"mkdisk -size=5 -unit=M -fit=FF",
+		"fdisk -size=1 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=P1",
+		"fdisk -size=1 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=P2",
+		"fdisk -size=1 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=P3",
+		"fdisk -size=1 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=P4",
+	}
+	for _, cmd := range setupCmds {
+		resp, err := postExecuteOverNetwork(client, server.URL, cmd)
+		if err != nil || !resp.Success {
+			t.Fatalf("setup %q fallo: err=%v resp=%+v", cmd, err, resp)
+		}
+	}
+
+	// lanzar montajes concurrentes duplicados + consultas + comandos invalidos en paralelo
+	type mountOutcome struct {
+		part string
+		resp CommandResponse
+		err  error
+	}
+
+	partitions := []string{"P1", "P2", "P3", "P4"}
+	mountResults := make(chan mountOutcome, len(partitions)*2)
+	invalidResults := make(chan CommandResponse, 4)
+	var wg sync.WaitGroup
+
+	for _, part := range partitions {
+		for attempt := 0; attempt < 2; attempt++ {
+			wg.Add(1)
+			go func(p string) {
+				defer wg.Done()
+				resp, err := postExecuteOverNetwork(client, server.URL, fmt.Sprintf("mount -diskName=VDIC-A -name=%s", p))
+				mountResults <- mountOutcome{part: p, resp: resp, err: err}
+			}(part)
+		}
+	}
+
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := postExecuteOverNetwork(client, server.URL, "mkdisk -size=-1")
+			if err != nil {
+				t.Errorf("error de red en mkdisk invalido concurrente: %v", err)
+				return
+			}
+			invalidResults <- resp
+		}()
+	}
+
+	wg.Wait()
+	close(mountResults)
+	close(invalidResults)
+
+	successByPart := make(map[string]int)
+	rejectedByPart := make(map[string]int)
+	for res := range mountResults {
+		if res.err != nil {
+			t.Fatalf("error HTTP en mount concurrente (%s): %v", res.part, res.err)
+		}
+		if res.resp.Success {
+			successByPart[res.part]++
+		} else {
+			rejectedByPart[res.part]++
+		}
+	}
+
+	for _, part := range partitions {
+		if successByPart[part] != 1 || rejectedByPart[part] != 1 {
+			t.Fatalf("particion %s: esperado 1 exito y 1 rechazo, obtenido exito=%d rechazo=%d",
+				part, successByPart[part], rejectedByPart[part])
+		}
+	}
+
+	// verificar que ninguna respuesta de error mezclo salida de mount
+	for resp := range invalidResults {
+		if resp.Success {
+			t.Fatalf("mkdisk -size=-1 debio fallar en concurrencia")
+		}
+		if strings.Contains(resp.Output, "Particion") || strings.Contains(resp.Output, "27") {
+			t.Fatalf("fuga/mezcla de salida detectada en respuesta concurrente: %+v", resp)
+		}
+	}
+
+	// verificar que mounted contiene exactamente los 4 IDs unicos esperados
+	mountedResp, err := postExecuteOverNetwork(client, server.URL, "mounted")
+	if err != nil || !mountedResp.Success {
+		t.Fatalf("mounted fallo tras concurrencia: err=%v resp=%+v", err, mountedResp)
+	}
+	for _, expectedID := range []string{"271A", "272A", "273A", "274A"} {
+		if !strings.Contains(mountedResp.Output, "ID: "+expectedID) {
+			t.Fatalf("falta identificador %s en mounted tras ejecucion concurrente:\n%s", expectedID, mountedResp.Output)
+		}
+	}
+}
+
+func TestHTTPConcurrentFileCreationsMaintainConsistency(t *testing.T) {
+	t.Chdir(t.TempDir())
+	commands.ResetRuntimeState()
+	t.Cleanup(commands.ResetRuntimeState)
+
+	server := httptest.NewServer(newHTTPMux())
+	defer server.Close()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	setupCmds := []string{
+		"mkdisk -size=5 -unit=M -fit=FF",
+		"fdisk -size=2 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=P1",
+		"mount -diskName=VDIC-A -name=P1",
+		"mkfs -id=271A -type=full",
+		"login -user=root -pass=123 -id=271A",
+	}
+	for _, cmd := range setupCmds {
+		resp, err := postExecuteOverNetwork(client, server.URL, cmd)
+		if err != nil || !resp.Success {
+			t.Fatalf("setup %q fallo: err=%v resp=%+v", cmd, err, resp)
+		}
+	}
+
+	const totalFiles = 10
+	var wg sync.WaitGroup
+	errCh := make(chan string, totalFiles*2)
+
+	for i := 0; i < totalFiles; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			size := 10 + idx*5
+			filePath := fmt.Sprintf("/f%d.txt", idx)
+
+			createResp, err := postExecuteOverNetwork(client, server.URL, fmt.Sprintf("mkfile -path=%s -size=%d", filePath, size))
+			if err != nil || !createResp.Success {
+				errCh <- fmt.Sprintf("mkfile %s fallo: err=%v resp=%+v", filePath, err, createResp)
+				return
+			}
+
+			catResp, err := postExecuteOverNetwork(client, server.URL, fmt.Sprintf("cat -file1=%s", filePath))
+			if err != nil || !catResp.Success {
+				errCh <- fmt.Sprintf("cat %s fallo: err=%v resp=%+v", filePath, err, catResp)
+				return
+			}
+
+			var expected strings.Builder
+			for k := 0; k < size; k++ {
+				expected.WriteByte(byte('0' + (k % 10)))
+			}
+			if !strings.Contains(catResp.Output, expected.String()) {
+				errCh <- fmt.Sprintf("contenido inconsistente en %s: salida=%q", filePath, catResp.Output)
+			}
+		}(i)
+	}
+
+	wg.Wait()
+	close(errCh)
+
+	for msg := range errCh {
+		t.Fatal(msg)
 	}
 }
