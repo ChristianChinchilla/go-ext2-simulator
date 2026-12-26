@@ -27,6 +27,10 @@ backend/disks/
 disks/
 backend/reports/
 reports/
+backend/content/
+content/
+backend/workspaces/
+workspaces/
 
 # Variables de entorno y archivos locales
 .env
