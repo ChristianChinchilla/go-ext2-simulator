@@ -64,6 +64,12 @@ type ReportsListResponse struct {
 	Error   string                  `json:"error,omitempty"`
 }
 
+type DisksListResponse struct {
+	Success bool                `json:"success"`
+	Disks   []commands.DiskInfo `json:"disks"`
+	Error   string              `json:"error,omitempty"`
+}
+
 type httpServerApp struct {
 	wm *WorkspaceManager
 }
@@ -87,6 +93,7 @@ func newHTTPMuxWithManager(wm *WorkspaceManager) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/session", corsMiddleware(app.sessionHandler))
 	mux.HandleFunc("/execute", corsMiddleware(app.executeCommandHandler))
+	mux.HandleFunc("/disks", corsMiddleware(app.disksListHandler))
 	mux.HandleFunc("/reports", corsMiddleware(app.reportsListHandler))
 	mux.HandleFunc("/reports/", corsMiddleware(app.reportDetailHandler))
 	mux.HandleFunc("/health", corsMiddleware(healthHandler))
@@ -411,6 +418,54 @@ func sanitizeDownloadFilename(name string) string {
 		return "reporte.txt"
 	}
 	return res
+}
+
+// handler para listar discos virtuales y particiones del workspace de la sesion activa
+func (a *httpServerApp) disksListHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		sendJSONResponse(w, DisksListResponse{
+			Success: false,
+			Disks:   []commands.DiskInfo{},
+			Error:   "metodo no permitido",
+		}, http.StatusMethodNotAllowed)
+		return
+	}
+
+	sessionID := strings.TrimSpace(r.Header.Get(headerSessionID))
+	if sessionID == "" {
+		sendJSONResponse(w, DisksListResponse{
+			Success: false,
+			Disks:   []commands.DiskInfo{},
+			Error:   "se requiere cabecera X-Session-ID valida",
+		}, http.StatusUnauthorized)
+		return
+	}
+
+	ws, release, err := a.wm.AcquireSession(sessionID)
+	if err != nil {
+		sendJSONResponse(w, DisksListResponse{
+			Success: false,
+			Disks:   []commands.DiskInfo{},
+			Error:   err.Error(),
+		}, http.StatusUnauthorized)
+		return
+	}
+	defer release()
+
+	disks, err := commands.InspectWorkspaceDisks(ws.Runtime)
+	if err != nil {
+		sendJSONResponse(w, DisksListResponse{
+			Success: false,
+			Disks:   []commands.DiskInfo{},
+			Error:   sanitizeHTTPText(err.Error(), ws.RootDir, a.wm.BaseDir()),
+		}, http.StatusInternalServerError)
+		return
+	}
+
+	sendJSONResponse(w, DisksListResponse{
+		Success: true,
+		Disks:   disks,
+	}, http.StatusOK)
 }
 
 // handler para listar reportes generados en la sesion activa
