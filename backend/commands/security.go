@@ -89,7 +89,7 @@ func checkNoSymlinkOrReparse(baseAbs string, segments []string) error {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("error verificando ruta: %v", err)
+			return fmt.Errorf("error verificando la ruta solicitada")
 		}
 		if isRestrictedFileMode(info.Mode()) {
 			return fmt.Errorf("acceso denegado: no se permiten enlaces simbolicos ni puntos de reanalisis")
@@ -126,7 +126,7 @@ func resolveSafePathInDir(baseDir string, rawPath string, allowSubdirs bool, mus
 
 	baseAbs, err := filepath.Abs(baseDir)
 	if err != nil {
-		return "", "", fmt.Errorf("error resolviendo directorio base: %v", err)
+		return "", "", fmt.Errorf("error resolviendo directorio base del simulador")
 	}
 
 	if err := checkNoSymlinkOrReparse(baseAbs, segments); err != nil {
@@ -153,7 +153,7 @@ func resolveSafePathInDir(baseDir string, rawPath string, allowSubdirs bool, mus
 		if _, err := os.Lstat(checkPath); err == nil {
 			resolved, evalErr := filepath.EvalSymlinks(checkPath)
 			if evalErr != nil {
-				return "", "", fmt.Errorf("error resolviendo ruta canonica: %v", evalErr)
+				return "", "", fmt.Errorf("error resolviendo ruta canonica solicitada")
 			}
 			if resolved != realBase && !isWithinDirectory(realBase, resolved) {
 				return "", "", fmt.Errorf("acceso denegado: la ruta resuelve fuera del directorio autorizado")
@@ -224,6 +224,11 @@ func resolveSafeReportPath(requestedPath string) (string, string, error) {
 		return "", "", fmt.Errorf("no se permite escribir reportes con extension de disco virtual (.mia)")
 	}
 	return resolveSafePathInDir(ReportsDirectory, cleaned, true, false)
+}
+
+// retorna una representacion relativa segura del disco virtual sin exponer rutas internas del servidor
+func relativeDiskDisplayPath(diskPath string) string {
+	return filepath.ToSlash(filepath.Join(filepath.Clean(DisksDirectory), filepath.Base(diskPath)))
 }
 
 // valida y resuelve un archivo de contenido autorizado dentro de ./content para mkfile -cont

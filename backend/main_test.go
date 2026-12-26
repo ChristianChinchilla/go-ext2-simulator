@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -386,5 +387,204 @@ func TestHTTPConcurrentFileCreationsMaintainConsistency(t *testing.T) {
 
 	for msg := range errCh {
 		t.Fatal(msg)
+	}
+}
+
+func TestHTTPCORSDefaultLocalhostAndRejectsUntrustedOrigin(t *testing.T) {
+	t.Setenv(envAllowedOrigins, "")
+	mux := newHTTPMux()
+
+	// preflight permitido desde localhost predeterminado
+	optReq := httptest.NewRequest(http.MethodOptions, "/execute", nil)
+	optReq.Header.Set("Origin", "http://localhost:5173")
+	optRec := httptest.NewRecorder()
+	mux.ServeHTTP(optRec, optReq)
+
+	if optRec.Code != http.StatusOK {
+		t.Fatalf("esperado HTTP 200 para OPTIONS desde localhost:5173, obtenido %d", optRec.Code)
+	}
+	if got := optRec.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:5173" {
+		t.Fatalf("Access-Control-Allow-Origin inesperado: %q", got)
+	}
+	if got := optRec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("cabecera X-Content-Type-Options faltante o inesperada: %q", got)
+	}
+	if got := optRec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("cabecera X-Frame-Options faltante o inesperada: %q", got)
+	}
+
+	// GET /health permitido desde 127.0.0.1:5173
+	healthReq := httptest.NewRequest(http.MethodGet, "/health", nil)
+	healthReq.Header.Set("Origin", "http://127.0.0.1:5173")
+	healthRec := httptest.NewRecorder()
+	mux.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("esperado HTTP 200 para GET /health desde 127.0.0.1:5173, obtenido %d", healthRec.Code)
+	}
+	if got := healthRec.Header().Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:5173" {
+		t.Fatalf("Access-Control-Allow-Origin inesperado en /health: %q", got)
+	}
+
+	// origen externo no autorizado bloqueado en OPTIONS y POST
+	for _, method := range []string{http.MethodOptions, http.MethodPost} {
+		req := httptest.NewRequest(method, "/execute", strings.NewReader(`{"command":"mounted"}`))
+		req.Header.Set("Origin", "https://evil.example")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("esperado HTTP 403 para %s desde origen no autorizado, obtenido %d", method, rec.Code)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("no debe devolverse Access-Control-Allow-Origin para origen rechazado, obtenido %q", got)
+		}
+		var resp CommandResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil || resp.Success || resp.Error == "" {
+			t.Fatalf("respuesta JSON invalida para rechazo CORS: %+v err=%v", resp, err)
+		}
+	}
+}
+
+func TestHTTPCORSCustomEnvOriginsAndWildcardRejected(t *testing.T) {
+	t.Setenv(envAllowedOrigins, " https://app.extreamfs.dev/ , *, http://localhost:8088 ")
+	mux := newHTTPMux()
+
+	allowedOrigins := []string{"https://app.extreamfs.dev", "http://localhost:8088"}
+	for _, origin := range allowedOrigins {
+		req := httptest.NewRequest(http.MethodGet, "/health", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("origen configurado %q debio ser permitido, obtenido HTTP %d", origin, rec.Code)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Fatalf("Access-Control-Allow-Origin esperado %q, obtenido %q", origin, got)
+		}
+	}
+
+	disallowedOrigins := []string{"http://localhost:5173", "https://evil.example"}
+	for _, origin := range disallowedOrigins {
+		req := httptest.NewRequest(http.MethodGet, "/health", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("origen no incluido %q debio ser rechazado con 403, obtenido %d", origin, rec.Code)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("wildcard o cabecera CORS no debe emitirse para %q: %q", origin, got)
+		}
+	}
+}
+
+func TestHTTPRequestBodySizeLimitReturns413(t *testing.T) {
+	t.Chdir(t.TempDir())
+	commands.ResetRuntimeState()
+	t.Cleanup(commands.ResetRuntimeState)
+	t.Setenv(envMaxRequestBodyBytes, "")
+
+	// payload mayor al limite predeterminado de 64 KB
+	oversizedCmd := strings.Repeat("a", int(defaultMaxRequestBodyBytes)+1024)
+	payload, _ := json.Marshal(CommandRequest{Command: oversizedCmd})
+
+	req := httptest.NewRequest(http.MethodPost, "/execute", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	newHTTPMux().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("esperado HTTP 413 para peticion sobredimensionada, obtenido %d", rec.Code)
+	}
+	var resp CommandResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil || resp.Success || resp.Error == "" {
+		t.Fatalf("respuesta JSON invalida para 413: %+v err=%v", resp, err)
+	}
+
+	// verificar limite personalizado mediante variable de entorno
+	t.Setenv(envMaxRequestBodyBytes, "128")
+	mediumPayload, _ := json.Marshal(CommandRequest{Command: strings.Repeat("x", 200)})
+	req2 := httptest.NewRequest(http.MethodPost, "/execute", bytes.NewReader(mediumPayload))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	newHTTPMux().ServeHTTP(rec2, req2)
+
+	if rec2.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("esperado HTTP 413 con MAX_REQUEST_BODY_BYTES=128, obtenido %d", rec2.Code)
+	}
+}
+
+func TestHTTPResponsesDoNotExposeInternalPathsOrPasswords(t *testing.T) {
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	commands.ResetRuntimeState()
+	t.Cleanup(commands.ResetRuntimeState)
+
+	workDirSlash := filepath.ToSlash(workDir)
+	assertNoInternalPath := func(label string, resp CommandResponse) {
+		t.Helper()
+		combined := resp.Output + "\n" + resp.Error
+		if strings.Contains(combined, workDir) || strings.Contains(combined, workDirSlash) {
+			t.Fatalf("fuga de ruta interna del servidor en %s: %+v", label, resp)
+		}
+	}
+
+	steps := []struct {
+		label string
+		cmd   string
+	}{
+		{"mkdisk", "mkdisk -size=2 -unit=M -fit=FF"},
+		{"fdisk", "fdisk -size=1 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=P1"},
+		{"mount", "mount -diskName=VDIC-A -name=P1"},
+		{"mounted", "mounted"},
+		{"mkfs", "mkfs -id=271A -type=full"},
+		{"login_root", "login -user=root -pass=123 -id=271A"},
+		{"mkgrp", "mkgrp -name=devs"},
+		{"mkusr", "mkusr -user=alice -pass=s3cr3t99 -grp=devs"},
+		{"rep_sb", "rep -id=271A -path=sb.html -name=sb"},
+		{"logout", "logout"},
+	}
+
+	for _, step := range steps {
+		resp := execHTTPCommandForTest(t, step.cmd)
+		if !resp.Success {
+			t.Fatalf("comando %s fallo inesperadamente: %+v", step.label, resp)
+		}
+		assertNoInternalPath(step.label, resp)
+		combined := resp.Output + "\n" + resp.Error
+		if strings.Contains(combined, "s3cr3t99") {
+			t.Fatalf("contrasena expuesta en respuesta de %s: %+v", step.label, resp)
+		}
+		if step.label == "login_root" && strings.Contains(combined, "123") {
+			t.Fatalf("contrasena de root expuesta en respuesta de login: %+v", resp)
+		}
+		if step.label == "mounted" && !strings.Contains(resp.Output, "disks/VDIC-A.mia") {
+			t.Fatalf("mounted debe mostrar ruta relativa segura disks/VDIC-A.mia, obtenido: %q", resp.Output)
+		}
+		if step.label == "mkfs" && !strings.Contains(resp.Output, "disks/VDIC-A.mia") {
+			t.Fatalf("mkfs debe mostrar ruta relativa segura disks/VDIC-A.mia, obtenido: %q", resp.Output)
+		}
+	}
+
+	// login fallido no debe reflejar la contrasena enviada ni rutas internas
+	badLogin := execHTTPCommandForTest(t, "login -user=root -pass=wrongpw99 -id=271A")
+	if badLogin.Success {
+		t.Fatalf("login con contrasena incorrecta debio fallar")
+	}
+	assertNoInternalPath("bad_login", badLogin)
+	if strings.Contains(badLogin.Output+badLogin.Error, "wrongpw99") {
+		t.Fatalf("contrasena incorrecta expuesta en respuesta de error: %+v", badLogin)
+	}
+
+	// verificacion directa del sanitizador ante rutas absolutas y flags -pass
+	sanitized := sanitizeHTTPText("error en " + workDir + string(filepath.Separator) + "secreto -pass=clavePrivada99")
+	if strings.Contains(sanitized, workDir) || strings.Contains(sanitized, "clavePrivada99") {
+		t.Fatalf("sanitizeHTTPText no oculto ruta interna o contrasena: %q", sanitized)
+	}
+	if !strings.Contains(sanitized, "[REDACTED]") {
+		t.Fatalf("sanitizeHTTPText debio redactar el valor de -pass: %q", sanitized)
 	}
 }

@@ -88,7 +88,7 @@ func RunFdisk(w io.Writer, size int64, unit string, diskName string, tipo string
 
 		file, err := os.OpenFile(fullPath, os.O_RDWR, 0644)
 		if err != nil {
-			errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+			errMsg := fmt.Errorf("no se pudo abrir el disco '%s'", diskName)
 			outPrintf("Error: %v\n", errMsg)
 			return errMsg
 		}

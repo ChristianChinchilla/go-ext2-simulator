@@ -5,13 +5,35 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
+)
+
+const (
+	envAllowedOrigins          = "ALLOWED_ORIGINS"
+	envMaxRequestBodyBytes     = "MAX_REQUEST_BODY_BYTES"
+	defaultMaxRequestBodyBytes = int64(64 * 1024)
+	maxAllowedRequestBodyBytes = int64(1024 * 1024)
+)
+
+var (
+	defaultAllowedOrigins = []string{
+		"http://localhost:5173",
+		"http://127.0.0.1:5173",
+		"http://localhost:3000",
+		"http://127.0.0.1:3000",
+	}
+	sensitivePassFlagPattern = regexp.MustCompile(`(?i)(--?pass(?:\s*=\s*|\s+))("[^"]*"|'[^']*'|\S+)`)
 )
 
 // estructuras para la API HTTP
@@ -49,20 +71,123 @@ func newHTTPMux() *http.ServeMux {
 // servidor HTTP para el frontend (vinculado exclusivamente a localhost)
 func startHTTPServer(port string) {
 	addr := "127.0.0.1:" + port
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           newHTTPMux(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
 	fmt.Printf("Servidor ExtreamFS iniciado en http://localhost:%s\n", port)
+	fmt.Printf("Origenes CORS permitidos: %s\n", strings.Join(getAllowedOrigins(), ", "))
 	fmt.Println("Esperando comandos desde el frontend...")
 
-	log.Fatal(http.ListenAndServe(addr, newHTTPMux()))
+	log.Fatal(server.ListenAndServe())
 }
 
-// middleware para CORS
+// obtiene la lista de origenes permitidos desde ALLOWED_ORIGINS o usa localhost por defecto
+func getAllowedOrigins() []string {
+	raw := strings.TrimSpace(os.Getenv(envAllowedOrigins))
+	if raw == "" {
+		result := make([]string, len(defaultAllowedOrigins))
+		copy(result, defaultAllowedOrigins)
+		return result
+	}
+
+	parts := strings.Split(raw, ",")
+	var allowed []string
+	for _, item := range parts {
+		origin := strings.TrimRight(strings.TrimSpace(item), "/")
+		if origin == "" || origin == "*" {
+			continue
+		}
+		allowed = append(allowed, origin)
+	}
+
+	if len(allowed) == 0 {
+		result := make([]string, len(defaultAllowedOrigins))
+		copy(result, defaultAllowedOrigins)
+		return result
+	}
+
+	return allowed
+}
+
+// verifica si un origen esta incluido en la lista blanca de CORS
+func isOriginAllowed(origin string, allowed []string) bool {
+	normalized := strings.TrimRight(strings.TrimSpace(origin), "/")
+	if normalized == "" {
+		return false
+	}
+	for _, candidate := range allowed {
+		if strings.EqualFold(normalized, strings.TrimRight(strings.TrimSpace(candidate), "/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// obtiene el tamano maximo permitido para peticiones HTTP desde entorno o usa el valor por defecto
+func getMaxRequestBodyBytes() int64 {
+	raw := strings.TrimSpace(os.Getenv(envMaxRequestBodyBytes))
+	if raw == "" {
+		return defaultMaxRequestBodyBytes
+	}
+	parsed, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || parsed <= 0 || parsed > maxAllowedRequestBodyBytes {
+		return defaultMaxRequestBodyBytes
+	}
+	return parsed
+}
+
+// sanitiza rutas internas del servidor y parametros de contrasena antes de devolver texto HTTP
+func sanitizeHTTPText(text string) string {
+	if text == "" {
+		return ""
+	}
+
+	sanitized := sensitivePassFlagPattern.ReplaceAllString(text, "${1}[REDACTED]")
+
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		candidates := []string{wd, filepath.ToSlash(wd)}
+		if resolved, evalErr := filepath.EvalSymlinks(wd); evalErr == nil && resolved != "" && resolved != wd {
+			candidates = append(candidates, resolved, filepath.ToSlash(resolved))
+		}
+		for _, base := range candidates {
+			sanitized = strings.ReplaceAll(sanitized, base+string(filepath.Separator), "")
+			sanitized = strings.ReplaceAll(sanitized, base+"/", "")
+			sanitized = strings.ReplaceAll(sanitized, base, ".")
+		}
+	}
+
+	return sanitized
+}
+
+// middleware de seguridad HTTP y CORS basado en lista blanca configurable por entorno
 func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		//configurar headers CORS
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		if r.Method == "OPTIONS" {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Add("Vary", "Origin")
+
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if !isOriginAllowed(origin, getAllowedOrigins()) {
+				sendJSONResponse(w, CommandResponse{
+					Success: false,
+					Error:   "origen no permitido por politica CORS",
+				}, http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		}
+
+		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -82,11 +207,24 @@ func executeCommandHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, getMaxRequestBodyBytes())
+	defer r.Body.Close()
+
 	var req CommandRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			response := CommandResponse{
+				Success: false,
+				Error:   "el tamano de la peticion excede el limite permitido",
+			}
+			sendJSONResponse(w, response, http.StatusRequestEntityTooLarge)
+			return
+		}
+
 		response := CommandResponse{
 			Success: false,
-			Error:   "error al decodificar el comando: " + err.Error(),
+			Error:   "cuerpo JSON invalido",
 		}
 		sendJSONResponse(w, response, http.StatusBadRequest)
 		return
@@ -94,18 +232,19 @@ func executeCommandHandler(w http.ResponseWriter, r *http.Request) {
 
 	//capturar la salida del comando mediante io.Writer
 	output, err := executeCommandFromHTTP(req.Command)
+	safeOutput := sanitizeHTTPText(output)
 
 	if err != nil {
 		response := CommandResponse{
 			Success: false,
-			Output:  output,
-			Error:   err.Error(),
+			Output:  safeOutput,
+			Error:   sanitizeHTTPText(err.Error()),
 		}
 		sendJSONResponse(w, response, http.StatusOK)
 	} else {
 		response := CommandResponse{
 			Success: true,
-			Output:  output,
+			Output:  safeOutput,
 		}
 		sendJSONResponse(w, response, http.StatusOK)
 	}
@@ -113,6 +252,14 @@ func executeCommandHandler(w http.ResponseWriter, r *http.Request) {
 
 // handler para health check
 func healthHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		sendJSONResponse(w, CommandResponse{
+			Success: false,
+			Error:   "metodo no permitido",
+		}, http.StatusMethodNotAllowed)
+		return
+	}
+
 	response := map[string]string{
 		"status":  "ok",
 		"message": "Backend ExtreamFS funcionando correctamente",

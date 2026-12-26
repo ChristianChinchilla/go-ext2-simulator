@@ -68,14 +68,14 @@ func RunMkdisk(w io.Writer, size int, unit string, fit string) error {
 
 		//crear directorio si no existe
 		if err := os.MkdirAll(DisksDirectory, 0755); err != nil {
-			errMsg := fmt.Errorf("error al crear el directorio: %v", err)
+			errMsg := fmt.Errorf("no se pudo preparar el directorio de discos")
 			outPrintf("Error: %v\n", errMsg)
 			return errMsg
 		}
 
 		file, err := os.Create(path)
 		if err != nil {
-			errMsg := fmt.Errorf("error al crear el archivo: %v", err)
+			errMsg := fmt.Errorf("no se pudo crear el disco '%s'", diskName)
 			outPrintf("Error: %v\n", errMsg)
 			return errMsg
 		}
@@ -111,7 +111,7 @@ func RunMkdisk(w io.Writer, size int, unit string, fit string) error {
 			return errMsg
 		}
 
-		outPrintf("Disco creado exitosamente en '%s' con tamano %d bytes, ajuste '%s' y firma %d.\n", path, diskSize, fit, diskSignature)
+		outPrintf("Disco creado exitosamente en '%s' con tamano %d bytes, ajuste '%s' y firma %d.\n", filepath.ToSlash(path), diskSize, fit, diskSignature)
 		return nil
 	})
 }

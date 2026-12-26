@@ -51,7 +51,7 @@ func RunMount(w io.Writer, diskName string, name string) error {
 		//abrir el archivo del disco en modo lectura escritura
 		file, err := os.OpenFile(fullPath, os.O_RDWR, 0644)
 		if err != nil {
-			errMsg := fmt.Errorf("error al abrir el archivo: %v", err)
+			errMsg := fmt.Errorf("no se pudo abrir el disco '%s'", diskName)
 			outPrintf("Error: %v\n", errMsg)
 			return errMsg
 		}
@@ -219,7 +219,7 @@ func RunMounted(w io.Writer) error {
 		for _, mounted := range mountedPartitions {
 			outPrintf("ID: %s\n", mounted.ID)
 			outPrintf("Nombre: %s\n", mounted.Name)
-			outPrintf("Ruta: %s\n", mounted.Path)
+			outPrintf("Ruta: %s\n", relativeDiskDisplayPath(mounted.Path))
 			outPrintln("-------------------------")
 		}
 		return nil

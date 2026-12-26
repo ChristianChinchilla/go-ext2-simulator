@@ -56,7 +56,7 @@ func RunRmdisk(w io.Writer, diskName string) error {
 		}
 
 		if err := os.Remove(fullPath); err != nil {
-			errMsg := fmt.Errorf("error al eliminar el archivo: %v", err)
+			errMsg := fmt.Errorf("no se pudo eliminar el disco '%s'", diskName)
 			outPrintf("Error: %v\n", errMsg)
 			return errMsg
 		}

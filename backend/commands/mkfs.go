@@ -43,13 +43,13 @@ func RunMkfs(w io.Writer, id string, formatType string) error {
 		outPrintf("Particion montada encontrada:\n")
 		outPrintf("   ID: %s\n", mounted.ID)
 		outPrintf("   Nombre: '%s'\n", mounted.Name)
-		outPrintf("   Ruta: %s\n", mounted.Path)
+		outPrintf("   Ruta: %s\n", relativeDiskDisplayPath(mounted.Path))
 		outPrintf("   Tamano: %d bytes\n", mounted.Size)
 
 		//abrir el archivo del disco
 		file, err := os.OpenFile(mounted.Path, os.O_RDWR, 0644)
 		if err != nil {
-			errMsg := fmt.Errorf("error al abrir el disco: %v", err)
+			errMsg := fmt.Errorf("no se pudo abrir el disco de la particion '%s'", mounted.ID)
 			outPrintf("Error: %v\n", errMsg)
 			return errMsg
 		}
