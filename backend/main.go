@@ -67,8 +67,12 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 
 // handler para ejecutar comandos
 func executeCommandHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		http.Error(w, "Método no permitido", http.StatusMethodNotAllowed)
+	if r.Method != http.MethodPost {
+		response := CommandResponse{
+			Success: false,
+			Error:   "metodo no permitido",
+		}
+		sendJSONResponse(w, response, http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -76,13 +80,13 @@ func executeCommandHandler(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		response := CommandResponse{
 			Success: false,
-			Error:   "Error al decodificar el comando: " + err.Error(),
+			Error:   "error al decodificar el comando: " + err.Error(),
 		}
 		sendJSONResponse(w, response, http.StatusBadRequest)
 		return
 	}
 
-	//capturar la salida del comando
+	//capturar la salida del comando mediante io.Writer
 	output, err := executeCommandFromHTTP(req.Command)
 
 	if err != nil {
@@ -153,9 +157,18 @@ func removeInlineComment(line string) string {
 
 // ejecutar comando desde HTTP capturando salida mediante io.Writer sin redirigir os.Stdout
 func executeCommandFromHTTP(commandLine string) (string, error) {
+	if isComment(commandLine) {
+		return "Comentario ignorado\n", nil
+	}
+
+	cleanLine := removeInlineComment(commandLine)
+	if strings.TrimSpace(cleanLine) == "" {
+		return "", fmt.Errorf("comando vacio")
+	}
+
 	var out bytes.Buffer
 
-	parts := parseArguments(commandLine)
+	parts := parseArguments(cleanLine)
 	if len(parts) == 0 {
 		return "", fmt.Errorf("comando vacio")
 	}
@@ -163,7 +176,7 @@ func executeCommandFromHTTP(commandLine string) (string, error) {
 	command := strings.ToLower(parts[0])
 	args := parts[1:]
 
-	err := executeCommand(&out, command, args, commandLine, false)
+	err := executeCommand(&out, command, args, cleanLine, false)
 	return out.String(), err
 }
 
@@ -375,13 +388,12 @@ func executeCommand(w io.Writer, command string, args []string, fullLine string,
 		})
 
 	case "mkdir":
-		mkdirArgs := parseArguments(fullLine)[1:]
 		mkdirCmd := flag.NewFlagSet("mkdir", flag.ContinueOnError)
 		mkdirCmd.SetOutput(io.Discard)
 		path := mkdirCmd.String("path", "", "Ruta del directorio a crear")
 		parents := mkdirCmd.Bool("p", false, "Crear directorios padre si no existen")
 
-		if err := mkdirCmd.Parse(mkdirArgs); err != nil {
+		if err := mkdirCmd.Parse(args); err != nil {
 			return err
 		}
 		if *path == "" {

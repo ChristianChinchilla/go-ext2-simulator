@@ -30,6 +30,14 @@ func EndSession() {
 	currentSession = nil
 }
 
+// reinicia el estado en memoria de montajes y sesion activa
+func ResetRuntimeState() {
+	mountedPartitions = nil
+	diskCounters = make(map[string]int)
+	diskLetters = make(map[string]byte)
+	currentSession = nil
+}
+
 // verificar si hay sesion activa
 func IsSessionActive() bool {
 	return currentSession != nil && currentSession.IsActive
