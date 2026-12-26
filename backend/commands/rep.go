@@ -4,12 +4,18 @@ import (
 	"backend/structs"
 	"encoding/binary"
 	"fmt"
+	"html/template"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+// escapa cadenas dinamicas para prevenir inyeccion HTML/XSS en reportes
+func escHTML(s string) string {
+	return template.HTMLEscapeString(s)
+}
 
 type DiskSegment struct {
 	Type        string
@@ -1261,8 +1267,8 @@ func generateMBRHTML(mbr structs.MBR, diskPath string) string {
                     <span class="info-value">%s</span>
                 </div>
             </div>
-        </div>`, partitionClass, partitionType, name, statusClass, statusText,
-				partition.Part_type, fitPartText, partition.Part_start, partition.Part_s, name))
+        </div>`, partitionClass, escHTML(partitionType), escHTML(name), statusClass, escHTML(statusText),
+				partition.Part_type, escHTML(fitPartText), partition.Part_start, partition.Part_s, escHTML(name)))
 		}
 	}
 
@@ -1329,8 +1335,8 @@ func generateMBRHTML(mbr structs.MBR, diskPath string) string {
                             <span class="info-value">%s</span>
                         </div>
                     </div>
-                </div>`, i+1, name, statusClass, statusText, fitText,
-					ebr.PartStart, ebr.PartS, ebr.PartNext, name))
+                </div>`, i+1, escHTML(name), statusClass, escHTML(statusText), escHTML(fitText),
+					ebr.PartStart, ebr.PartS, ebr.PartNext, escHTML(name)))
 			}
 
 			html.WriteString(`
@@ -1369,7 +1375,7 @@ func generateMBRHTML(mbr structs.MBR, diskPath string) string {
         });
     </script>
 </body>
-</html>`, time.Now().Format("2006-01-02 15:04:05"), diskPath, partitionCount))
+</html>`, time.Now().Format("2006-01-02 15:04:05"), escHTML(filepath.Base(diskPath)), partitionCount))
 
 	return html.String()
 }
@@ -1658,7 +1664,7 @@ func generateDiskHTML(mbr structs.MBR, diskPath string, fileInfo os.FileInfo) st
 
 	html.WriteString(`
         <div class="disk-container animation-slide">
-            <h2 class="disk-title">📊 ` + filepath.Base(diskPath) + `</h2>
+            <h2 class="disk-title">📊 ` + escHTML(filepath.Base(diskPath)) + `</h2>
             <div class="disk-visual">`)
 
 	for _, segment := range diskStructure {
@@ -1667,8 +1673,8 @@ func generateDiskHTML(mbr structs.MBR, diskPath string, fileInfo os.FileInfo) st
                     <div class="segment-label">%s</div>
                     <div class="segment-size">%.1f%%</div>
                 </div>`,
-			segment.CSSClass, segment.Percentage/100, segment.Tooltip,
-			segment.Label, segment.Percentage))
+			segment.CSSClass, segment.Percentage/100, escHTML(segment.Tooltip),
+			escHTML(segment.Label), segment.Percentage))
 	}
 
 	html.WriteString(`
@@ -1686,7 +1692,7 @@ func generateDiskHTML(mbr structs.MBR, diskPath string, fileInfo os.FileInfo) st
                         <div class="legend-details">%s - %.1f%%</div>
                     </div>
                 </div>`,
-			segment.LegendClass, segment.Label, segment.Details, segment.Percentage))
+			segment.LegendClass, escHTML(segment.Label), escHTML(segment.Details), segment.Percentage))
 	}
 
 	html.WriteString(`
@@ -1716,8 +1722,8 @@ func generateDiskHTML(mbr structs.MBR, diskPath string, fileInfo os.FileInfo) st
                         <td><strong>%.1f%%</strong></td>
                         <td>%s</td>
                     </tr>`,
-			segment.Type, segment.Name, segment.StartStr, segment.SizeStr,
-			segment.Percentage, segment.Status))
+			escHTML(segment.Type), escHTML(segment.Name), escHTML(segment.StartStr), escHTML(segment.SizeStr),
+			segment.Percentage, escHTML(segment.Status)))
 	}
 
 	html.WriteString(`
@@ -1762,7 +1768,7 @@ func generateDiskHTML(mbr structs.MBR, diskPath string, fileInfo os.FileInfo) st
         });
     </script>
 </body>
-</html>`, time.Now().Format("2006-01-02 15:04:05"), diskPath, totalPercentage,
+</html>`, time.Now().Format("2006-01-02 15:04:05"), escHTML(filepath.Base(diskPath)), totalPercentage,
 		formatBytes(fileInfo.Size())))
 
 	return html.String()
@@ -2114,7 +2120,7 @@ func generateInodeHTML(file *os.File, superblock structs.SuperBloque, partitionN
 				formatTimestamp(inode.I_atime),
 				formatTimestamp(inode.I_ctime),
 				formatTimestamp(inode.I_mtime),
-				typeText, formatPermissions(inode.I_perm)))
+				escHTML(typeText), escHTML(formatPermissions(inode.I_perm))))
 
 			//mostrar bloques asignados
 			html.WriteString(`
@@ -2198,7 +2204,7 @@ func generateInodeHTML(file *os.File, superblock structs.SuperBloque, partitionN
         });
     </script>
 </body>
-</html>`, time.Now().Format("2006-01-02 15:04:05"), partitionName, len(usedInodes)))
+</html>`, time.Now().Format("2006-01-02 15:04:05"), escHTML(partitionName), len(usedInodes)))
 
 	return html.String()
 }
@@ -2533,7 +2539,7 @@ func generateBlockHTML(file *os.File, superblock structs.SuperBloque, partitionN
 
 			html.WriteString(fmt.Sprintf(`
                 <div class="block-content">%s</div>
-            </div>`, blockData.Content))
+            </div>`, escHTML(blockData.Content)))
 
 			if i < len(usedBlocks)-1 {
 				html.WriteString(`
@@ -2587,7 +2593,7 @@ func generateBlockHTML(file *os.File, superblock structs.SuperBloque, partitionN
         });
     </script>
 </body>
-</html>`, time.Now().Format("2006-01-02 15:04:05"), partitionName, len(usedBlocks)))
+</html>`, time.Now().Format("2006-01-02 15:04:05"), escHTML(partitionName), len(usedBlocks)))
 
 	return html.String()
 }
@@ -3424,7 +3430,7 @@ func generateTreeHTML(file *os.File, superblock structs.SuperBloque, partitionNa
         }
     </script>
 </body>
-</html>`, time.Now().Format("2006-01-02 15:04:05"), partitionName))
+</html>`, time.Now().Format("2006-01-02 15:04:05"), escHTML(partitionName)))
 
 	return html.String()
 }
@@ -3702,13 +3708,13 @@ func renderTreeNodes(node *TreeNode, html *strings.Builder) {
 		nodeClass = "pointer-block-node"
 	}
 
-	//renderizar nodo actual
+	//renderizar nodo actual escapando nombre y contenido contra XSS
 	html.WriteString(fmt.Sprintf(
 		`<div class="tree-node %s" style="left: %dpx; top: %dpx;">`+
 			`<div class="node-header">%s</div>`+
 			`<div class="node-content">%s</div>`+
 			`</div>`,
-		nodeClass, node.X, node.Y, node.Name, node.Content))
+		nodeClass, node.X, node.Y, escHTML(node.Name), escHTML(node.Content)))
 
 	for _, child := range node.Children {
 		renderTreeNodes(child, html)
@@ -4005,7 +4011,7 @@ func generateSuperBlockHTML(superblock structs.SuperBloque, partitionName, diskP
                     <div class="info-value">EXT2</div>
                 </div>
             </div>
-        </div>`, partitionName, filepath.Base(diskPath), time.Now().Format("2006-01-02 15:04:05")))
+        </div>`, escHTML(partitionName), escHTML(filepath.Base(diskPath)), time.Now().Format("2006-01-02 15:04:05")))
 
 	html.WriteString(`
         <div class="superblock-table-container animation-fade">
@@ -4053,7 +4059,7 @@ func generateSuperBlockHTML(superblock structs.SuperBloque, partitionName, diskP
                 <tr>
                     <td class="field-name">%s</td>
                     <td class="field-value">%s</td>
-                </tr>`, field.name, field.value))
+                </tr>`, escHTML(field.name), escHTML(field.value)))
 	}
 
 	html.WriteString(`
@@ -4124,7 +4130,7 @@ func generateSuperBlockHTML(superblock structs.SuperBloque, partitionName, diskP
         });
     </script>
 </body>
-</html>`, time.Now().Format("2006-01-02 15:04:05"), partitionName, superblock.S_magic, superblock.S_mnt_count))
+</html>`, time.Now().Format("2006-01-02 15:04:05"), escHTML(partitionName), superblock.S_magic, superblock.S_mnt_count))
 
 	return html.String()
 }
@@ -4750,7 +4756,7 @@ func generateLsHTML(file *os.File, superblock structs.SuperBloque, dirPath, part
                 Directorio listado:
             </h3>
             <div class="path-value">%s</div>
-        </div>`, dirPath))
+        </div>`, escHTML(dirPath)))
 
 	// Obtener entradas del directorio
 	entries, err := listDirectoryContents(file, superblock, dirPath)
@@ -4759,8 +4765,8 @@ func generateLsHTML(file *os.File, superblock structs.SuperBloque, dirPath, part
 		html.WriteString(fmt.Sprintf(`
         <div class="empty-state animation-fade">
             <h3>Error al listar directorio</h3>
-            <p>%v</p>
-        </div>`, err))
+            <p>%s</p>
+        </div>`, escHTML(err.Error())))
 	} else if len(entries) == 0 {
 		html.WriteString(`
         <div class="empty-state animation-fade">
@@ -4840,9 +4846,9 @@ func generateLsHTML(file *os.File, superblock structs.SuperBloque, dirPath, part
                         <td><span class="type-cell %s">%s</span></td>
                         <td class="name-cell %s">%s</td>
                     </tr>`,
-				entry.Permissions, entry.Owner, entry.Group, entry.Size,
-				entry.ModificationDate, entry.ModificationTime,
-				typeClass, entry.Type, nameClass, entry.Name))
+				escHTML(entry.Permissions), escHTML(entry.Owner), escHTML(entry.Group), entry.Size,
+				escHTML(entry.ModificationDate), escHTML(entry.ModificationTime),
+				typeClass, escHTML(entry.Type), nameClass, escHTML(entry.Name)))
 		}
 
 		html.WriteString(`
@@ -4882,7 +4888,7 @@ func generateLsHTML(file *os.File, superblock structs.SuperBloque, dirPath, part
         });
     </script>
 </body>
-</html>`, time.Now().Format("2006-01-02 15:04:05"), partitionName, dirPath, len(entries)))
+</html>`, time.Now().Format("2006-01-02 15:04:05"), escHTML(partitionName), escHTML(dirPath), len(entries)))
 
 	return html.String()
 }
