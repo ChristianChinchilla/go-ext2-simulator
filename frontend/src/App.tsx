@@ -30,6 +30,7 @@ import { DashboardView } from './components/DashboardView';
 import { TerminalView } from './components/TerminalView';
 import { DisksView } from './components/DisksView';
 import { ReportsView } from './components/ReportsView';
+import type { DemoExample } from './data/demos';
 
 let nextOutputSequence = 0;
 
@@ -475,6 +476,19 @@ const App: React.FC = () => {
     [handleViewReport]
   );
 
+  const handleLoadDemo = useCallback(
+    (demo: DemoExample) => {
+      setCommands(demo.script);
+      addToOutput(
+        '',
+        `Demostracion "${demo.title}" (${demo.fileName}) cargada en el editor. Revisa los comandos y pulsa Ejecutar.`,
+        false
+      );
+      setActiveSection('terminal');
+    },
+    [addToOutput]
+  );
+
   return (
     <div className="app-shell">
       <Sidebar
@@ -517,6 +531,7 @@ const App: React.FC = () => {
               reportsError={reportsError}
               onNavigate={setActiveSection}
               onSelectReport={handleSelectReportFromDashboard}
+              onLoadDemo={handleLoadDemo}
             />
           )}
 

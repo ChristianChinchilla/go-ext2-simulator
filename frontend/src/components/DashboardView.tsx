@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { DiskInfo, NavSection, ReportItem, SessionInfo } from '../types/extreamfs';
+import type { DemoExample } from '../data/demos';
 import {
   formatBytes,
   formatDurationMinutes,
@@ -13,9 +14,11 @@ import {
   FileTextIcon,
   HardDriveIcon,
   LayersIcon,
+  PlayIcon,
   ShieldCheckIcon,
   TerminalIcon,
 } from './Icons';
+import { DemoSelectorModal } from './DemoSelectorModal';
 
 interface DashboardViewProps {
   disks: DiskInfo[];
@@ -28,6 +31,7 @@ interface DashboardViewProps {
   reportsError: string | null;
   onNavigate: (section: NavSection) => void;
   onSelectReport: (report: ReportItem) => void;
+  onLoadDemo: (demo: DemoExample) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -41,7 +45,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   reportsError,
   onNavigate,
   onSelectReport,
+  onLoadDemo,
 }) => {
+  const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
   const validDisks = disks.filter((d) => !d.corrupted);
   const corruptedCount = disks.length - validDisks.length;
 
@@ -88,6 +94,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="section-stack">
+      {/* Banner de acceso rapido al modo de demostracion */}
+      <section className="card demo-banner-card" aria-label="Modo de demostracion">
+        <div className="demo-banner-body">
+          <div className="demo-banner-text">
+            <h2 className="demo-banner-title">Explora ExtreamFS con ejemplos guiados</h2>
+            <p className="demo-banner-subtitle">
+              Carga un script de demostracion en la terminal para revisar los comandos y probar discos, particiones y reportes EXT2 en tu sesion aislada.
+            </p>
+          </div>
+          <div className="demo-banner-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setIsDemoModalOpen(true)}
+            >
+              <PlayIcon size={15} />
+              <span>Cargar demostracion</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => onNavigate('terminal')}
+            >
+              <TerminalIcon size={15} />
+              <span>Ir a la terminal</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
       {(disksError || reportsError) && (
         <div className="alert alert-danger" role="alert">
           <div className="alert-content">
@@ -372,6 +408,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </section>
+
+      <DemoSelectorModal
+        isOpen={isDemoModalOpen}
+        existingDisksCount={disks.length}
+        onClose={() => setIsDemoModalOpen(false)}
+        onSelectDemo={(demo) => {
+          setIsDemoModalOpen(false);
+          onLoadDemo(demo);
+        }}
+      />
     </div>
   );
 };
