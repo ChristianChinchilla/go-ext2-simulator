@@ -1,0 +1,205 @@
+name: CI ExtreamFS
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend Go (pruebas, race y compilacion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Go segun go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: true
+          cache-dependency-path: backend/go.mod
+
+      - name: Analisis estatico con go vet
+        run: go vet ./...
+
+      - name: Ejecutar pruebas unitarias con cobertura y sin omisiones
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -v -count=1 -covermode=atomic -coverprofile=coverage.out ./... | tee test-output.log
+          if grep -q '^--- SKIP:' test-output.log; then
+            echo "Error: se detectaron pruebas omitidas en Linux amd64"
+            grep '^--- SKIP:' test-output.log
+            exit 1
+          fi
+          go tool cover -func=coverage.out | tee coverage-summary.txt
+          {
+            echo "### Cobertura Backend Go"
+            echo '```text'
+            tail -n 1 coverage-summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Ejecutar detector de condiciones de carrera
+        run: go test -race -count=1 ./...
+
+      - name: Compilar paquetes del backend
+        run: go build ./...
+
+      - name: Publicar reporte de cobertura como artefacto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: |
+            backend/coverage.out
+            backend/coverage-summary.txt
+          retention-days: 7
+
+  frontend:
+    name: Frontend React (lint y compilacion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependencias limpias
+        run: npm ci
+
+      - name: Verificar lint con ESLint
+        run: npm run lint
+
+      - name: Compilar frontend para desarrollo local
+        run: npm run build
+
+      - name: Verificar compilacion con ruta relativa de proxy
+        env:
+          VITE_BACKEND_URL: /api
+        run: npm run build
+
+  docker-integration:
+    name: Integracion Docker Compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs:
+      - backend
+      - frontend
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Validar configuracion de compose.yaml
+        run: docker compose config --quiet
+
+      - name: Compilar imagenes de frontend y backend
+        run: docker compose build
+
+      - name: Levantar servicios y esperar estado saludable
+        run: |
+          docker compose up -d --wait --wait-timeout 90
+          docker compose ps
+
+      - name: Comprobar frontend, proxy inverso y aislamiento de sesiones
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_URL="http://127.0.0.1:3000"
+          ORIGIN="http://localhost:3000"
+
+          # 1. Verificar frontend HTML y healthcheck del backend via Nginx
+          curl -fsS "${BASE_URL}/" | grep -q "ExtreamFS"
+          HEALTH_JSON=$(curl -fsS "${BASE_URL}/api/health")
+          echo "${HEALTH_JSON}" | jq -e '.status == "ok"' >/dev/null
+
+          # 2. Verificar que el puerto del backend no este publicado en el host
+          BACKEND_CID=$(docker compose ps -q backend)
+          docker inspect -f '{{json .NetworkSettings.Ports}}' "${BACKEND_CID}" | jq -e '."8080/tcp" == null' >/dev/null
+
+          # 3. Verificar rechazo 401 sin cabecera X-Session-ID
+          UNAUTH_CODE=$(curl -s -o /dev/null -w '%{http_code}' "${BASE_URL}/api/disks")
+          test "${UNAUTH_CODE}" = "401"
+
+          # 4. Crear dos sesiones independientes
+          SID_A=$(curl -fsS -X POST -H "Origin: ${ORIGIN}" "${BASE_URL}/api/session" | jq -er '.sessionId')
+          SID_B=$(curl -fsS -X POST -H "Origin: ${ORIGIN}" "${BASE_URL}/api/session" | jq -er '.sessionId')
+          test -n "${SID_A}"
+          test -n "${SID_B}"
+          test "${SID_A}" != "${SID_B}"
+
+          # 5. Ejecutar operaciones y generar reporte en Sesion A
+          for CMD in \
+            'mkdisk -size=2 -unit=M -fit=FF' \
+            'fdisk -size=1 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=PartCI' \
+            'mount -diskName=VDIC-A -name=PartCI' \
+            'rep -id=271A -path=ci_disk.html -name=disk'
+          do
+            RESP=$(curl -fsS -X POST \
+              -H "Origin: ${ORIGIN}" \
+              -H "Content-Type: application/json" \
+              -H "X-Session-ID: ${SID_A}" \
+              -d "$(jq -nc --arg cmd "${CMD}" '{command: $cmd}')" \
+              "${BASE_URL}/api/execute")
+            echo "${RESP}" | jq -e '.success == true' >/dev/null
+          done
+
+          # 6. Confirmar recursos visibles en Sesion A
+          DISKS_A=$(curl -fsS -H "X-Session-ID: ${SID_A}" "${BASE_URL}/api/disks")
+          echo "${DISKS_A}" | jq -e '.success == true and (.disks | length == 1) and .disks[0].mountedCount == 1' >/dev/null
+
+          REPORTS_A=$(curl -fsS -H "X-Session-ID: ${SID_A}" "${BASE_URL}/api/reports")
+          echo "${REPORTS_A}" | jq -e '.success == true and (.reports | length == 1)' >/dev/null
+          REPORT_ID_A=$(echo "${REPORTS_A}" | jq -er '.reports[0].id')
+
+          REPORT_CODE_A=$(curl -s -o /dev/null -w '%{http_code}' -H "X-Session-ID: ${SID_A}" "${BASE_URL}/api/reports/${REPORT_ID_A}")
+          test "${REPORT_CODE_A}" = "200"
+
+          # 7. Confirmar aislamiento total en Sesion B
+          DISKS_B=$(curl -fsS -H "X-Session-ID: ${SID_B}" "${BASE_URL}/api/disks")
+          echo "${DISKS_B}" | jq -e '.success == true and (.disks | length == 0)' >/dev/null
+
+          REPORTS_B=$(curl -fsS -H "X-Session-ID: ${SID_B}" "${BASE_URL}/api/reports")
+          echo "${REPORTS_B}" | jq -e '.success == true and (.reports | length == 0)' >/dev/null
+
+          CROSS_CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "X-Session-ID: ${SID_B}" "${BASE_URL}/api/reports/${REPORT_ID_A}")
+          test "${CROSS_CODE}" = "404"
+
+          echo "Validacion Docker Compose y aislamiento completada correctamente."
+
+      - name: Mostrar estado y logs ante fallos
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail=200
+
+      - name: Liberar recursos de Docker Compose
+        if: always()
+        run: docker compose down --remove-orphans -v

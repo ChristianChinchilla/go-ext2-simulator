@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+*.exe
+*.test
+*.out
+*.mia
+*.log
+disks/
+reports/
+content/
+workspaces/
+extreamfs
+backend

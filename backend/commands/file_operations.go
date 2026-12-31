@@ -54,7 +54,7 @@ func WriteFileContent(mounted *MountedPartition, fileName, newContent string) er
 	defer file.Close()
 
 	//obtener particion y superbloque
-	_, superblock, err := getPartitionAndSuperblock(file, mounted)
+	partition, superblock, err := getPartitionAndSuperblock(file, mounted)
 	if err != nil {
 		return err
 	}
@@ -77,6 +77,11 @@ func WriteFileContent(mounted *MountedPartition, fileName, newContent string) er
 	err = writeFileContentMultiBlock(file, superblock, &fileInode, newContent, inodePosition)
 	if err != nil {
 		return fmt.Errorf("error al escribir '%s': %v", fileName, err)
+	}
+
+	//sincronizar contadores del superbloque tras posible asignacion o liberacion de bloques
+	if err := syncSuperblockWithBitmaps(file, partition.Part_start, superblock); err != nil {
+		return fmt.Errorf("error al sincronizar superbloque tras escribir '%s': %v", fileName, err)
 	}
 
 	return nil
@@ -238,6 +243,16 @@ func writeFileContentMultiBlock(file *os.File, superblock *structs.SuperBloque, 
 				return fmt.Errorf("error al marcar bloque como usado: %v", err)
 			}
 		}
+	} else if blocksNeeded < currentBlocks {
+		//liberar bloques sobrantes si el archivo redujo su tamano
+		for i := blocksNeeded; i < currentBlocks; i++ {
+			if fileInode.I_block[i] != -1 {
+				if err := markBlockAsFree(file, superblock, fileInode.I_block[i]); err != nil {
+					return fmt.Errorf("error al liberar bloque %d: %v", fileInode.I_block[i], err)
+				}
+				fileInode.I_block[i] = -1
+			}
+		}
 	}
 
 	//escribir el inodo actualizado
@@ -246,7 +261,7 @@ func writeFileContentMultiBlock(file *os.File, superblock *structs.SuperBloque, 
 		return fmt.Errorf("error al escribir el inodo actualizado: %v", err)
 	}
 
-	//escribir contenido en multiples bloques
+	//escribir contenido en multiples bloques limpiando el slot completo S_block_s
 	for blockIndex := 0; blockIndex < blocksNeeded; blockIndex++ {
 		if fileInode.I_block[blockIndex] == -1 {
 			return fmt.Errorf("bloque %d no esta asignado", blockIndex)
@@ -261,18 +276,75 @@ func writeFileContentMultiBlock(file *os.File, superblock *structs.SuperBloque, 
 		blockContent := contentBytes[startByte:endByte]
 
 		blockPosition := superblock.S_block_start + (fileInode.I_block[blockIndex] * superblock.S_block_s)
-		file.Seek(blockPosition, 0)
-
-		var fileBlock structs.BloqueArchivo
-		for i := range fileBlock.BContent {
-			fileBlock.BContent[i] = 0
+		if _, err := file.Seek(blockPosition, 0); err != nil {
+			return fmt.Errorf("error al posicionar bloque %d: %v", blockIndex, err)
 		}
 
-		copy(fileBlock.BContent[:], blockContent)
+		slotSize := superblock.S_block_s
+		if slotSize < int64(blockSize) {
+			slotSize = int64(blockSize)
+		}
+		blockSlot := make([]byte, slotSize)
+		copy(blockSlot, blockContent)
 
-		if err := binary.Write(file, binary.LittleEndian, &fileBlock); err != nil {
+		if _, err := file.Write(blockSlot); err != nil {
 			return fmt.Errorf("error al escribir el bloque %d: %v", blockIndex, err)
 		}
+	}
+
+	return nil
+}
+
+// sincroniza contadores y primeros indices libres del superbloque a partir de los bitmaps en disco
+func syncSuperblockWithBitmaps(file *os.File, partitionStart int64, superblock *structs.SuperBloque) error {
+	if _, err := file.Seek(superblock.S_bm_inode_start, 0); err != nil {
+		return fmt.Errorf("error al posicionar bitmap de inodos: %v", err)
+	}
+	inodeBitmap := make([]byte, superblock.S_inodes_count)
+	if _, err := file.Read(inodeBitmap); err != nil {
+		return fmt.Errorf("error al leer bitmap de inodos: %v", err)
+	}
+
+	freeInodes := int64(0)
+	firstFreeInode := int64(-1)
+	for i := int64(0); i < superblock.S_inodes_count; i++ {
+		if inodeBitmap[i] == 0 {
+			freeInodes++
+			if firstFreeInode == -1 {
+				firstFreeInode = i
+			}
+		}
+	}
+
+	if _, err := file.Seek(superblock.S_bm_block_start, 0); err != nil {
+		return fmt.Errorf("error al posicionar bitmap de bloques: %v", err)
+	}
+	blockBitmap := make([]byte, superblock.S_blocks_count)
+	if _, err := file.Read(blockBitmap); err != nil {
+		return fmt.Errorf("error al leer bitmap de bloques: %v", err)
+	}
+
+	freeBlocks := int64(0)
+	firstFreeBlock := int64(-1)
+	for i := int64(0); i < superblock.S_blocks_count; i++ {
+		if blockBitmap[i] == 0 {
+			freeBlocks++
+			if firstFreeBlock == -1 {
+				firstFreeBlock = i
+			}
+		}
+	}
+
+	superblock.S_free_inodes_count = freeInodes
+	superblock.S_free_blocks_count = freeBlocks
+	superblock.S_first_ino = firstFreeInode
+	superblock.S_first_blo = firstFreeBlock
+
+	if _, err := file.Seek(partitionStart, 0); err != nil {
+		return fmt.Errorf("error al posicionar superbloque: %v", err)
+	}
+	if err := binary.Write(file, binary.LittleEndian, superblock); err != nil {
+		return fmt.Errorf("error al persistir superbloque: %v", err)
 	}
 
 	return nil

@@ -4,75 +4,95 @@ import (
 	"backend/structs"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
 
 func ExecuteCat(files map[string]string) {
-	//verificar sesion activa
-	if !RequireActiveSession() {
-		return
-	}
+	_ = RunCat(GetOutputWriter(), files)
+}
 
-	//validar que se proporcione al menos un archivo
-	if len(files) == 0 {
-		fmt.Println("Error: debe especificar al menos un archivo con -file1=...")
-		return
-	}
-
-	//sesion actual
-	session := GetCurrentSession()
-	if session == nil {
-		fmt.Println("Error: No se pudo obtener la sesión actual.")
-		return
-	}
-
-	//buscar la particion
-	mounted := GetMountedPartition(session.PartitionID)
-	if mounted == nil {
-		fmt.Printf("Error: No se encontró la partición montada con ID '%s'.\n", session.PartitionID)
-		return
-	}
-
-	fmt.Println("Contenido de los archivos:")
-	fmt.Println("========================================")
-
-	//procesar archivos en orden
-	for i := 1; i <= len(files); i++ {
-		fileKey := fmt.Sprintf("file%d", i)
-		filePath, exists := files[fileKey]
-
-		if !exists {
-			continue
+func RunCat(w io.Writer, files map[string]string) error {
+	return WithOutputWriter(w, func() error {
+		//verificar sesion activa
+		if err := RequireActiveSessionErr(); err != nil {
+			return err
 		}
 
-		if filePath == "" {
-			fmt.Printf("Error: el parámetro -%s está vacío.\n", fileKey)
-			continue
+		//validar que se proporcione al menos un archivo
+		if len(files) == 0 {
+			err := fmt.Errorf("debe especificar al menos un archivo con -file1")
+			outPrintf("Error: %v.\n", err)
+			return err
 		}
 
-		//mostrar separador entre archivos
-		if i > 1 {
-			fmt.Println("----------------------------------------")
+		//sesion actual
+		session := GetCurrentSession()
+		if session == nil {
+			err := fmt.Errorf("no se pudo obtener la sesion actual")
+			outPrintf("Error: %v.\n", err)
+			return err
 		}
 
-		fmt.Printf("Archivo: %s\n", filePath)
-
-		//leer el archivo del sistema de archivos
-		content, err := readFileFromEXT2WithPermissions(mounted, filePath, session.User)
-		if err != nil {
-			fmt.Printf("Error: %v\n", err)
-			continue
+		//buscar la particion
+		mounted := GetMountedPartition(session.PartitionID)
+		if mounted == nil {
+			err := fmt.Errorf("no se encontro la particion montada con ID '%s'", session.PartitionID)
+			outPrintf("Error: %v.\n", err)
+			return err
 		}
 
-		//mostrar contenido
-		fmt.Print(content)
-		if !strings.HasSuffix(content, "\n") {
-			fmt.Println()
-		}
-	}
+		outPrintln("Contenido de los archivos:")
+		outPrintln("========================================")
 
-	fmt.Println("========================================")
+		var firstErr error
+		//procesar archivos en orden (-file1 .. -file10)
+		shown := 0
+		for i := 1; i <= 10; i++ {
+			fileKey := fmt.Sprintf("file%d", i)
+			filePath, exists := files[fileKey]
+
+			if !exists {
+				continue
+			}
+
+			if shown > 0 {
+				outPrintln("----------------------------------------")
+			}
+			shown++
+
+			if filePath == "" {
+				err := fmt.Errorf("el parametro -%s esta vacio", fileKey)
+				outPrintf("Error: %v.\n", err)
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+
+			outPrintf("Archivo: %s\n", filePath)
+
+			//leer el archivo del sistema de archivos
+			content, err := readFileFromEXT2WithPermissions(mounted, filePath, session.User)
+			if err != nil {
+				outPrintf("Error: %v\n", err)
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+
+			//mostrar contenido
+			outPrint(content)
+			if !strings.HasSuffix(content, "\n") {
+				outPrintln()
+			}
+		}
+
+		outPrintln("========================================")
+		return firstErr
+	})
 }
 
 // leer archivo del sistema
@@ -88,6 +108,11 @@ func readFileFromEXT2WithPermissions(mounted *MountedPartition, filePath string,
 	_, superblock, err := getPartitionAndSuperblock(file, mounted)
 	if err != nil {
 		return "", err
+	}
+
+	//impedir acceso de usuarios no autorizados al archivo de credenciales users.txt
+	if isProtectedSystemFile(filePath) && currentUser != "root" {
+		return "", fmt.Errorf("sin permisos de lectura para el archivo '%s'", filePath)
 	}
 
 	//navegacion por rutas completas
@@ -109,8 +134,9 @@ func readFileFromEXT2WithPermissions(mounted *MountedPartition, filePath string,
 		return "", fmt.Errorf("'%s' no es un archivo", filePath)
 	}
 
-	//verificar permisos de lectura
-	if !hasReadPermission(&fileInode, currentUser) {
+	//verificar permisos de lectura para propietario, grupo u otros
+	allowed, permErr := hasReadPermission(file, superblock, &fileInode, currentUser)
+	if permErr != nil || !allowed {
 		return "", fmt.Errorf("sin permisos de lectura para el archivo '%s'", filePath)
 	}
 
@@ -123,30 +149,9 @@ func readFileFromEXT2WithPermissions(mounted *MountedPartition, filePath string,
 	return content, nil
 }
 
-// verificar permisos de lectura
-func hasReadPermission(inode *structs.Inodos, currentUser string) bool {
-	//permisos del root
-	if currentUser == "root" {
-		return true
-	}
-
-	//obtener permisos del archivo
-	permissions := string(inode.I_perm[:])
-
-	//verificar formato de permisos
-	if len(permissions) != 3 {
-		return false
-	}
-
-	//el primer digito
-	ownerPerms := permissions[0]
-
-	//verificar si el propietario tiene permiso de lectura
-	if ownerPerms >= '4' {
-		return true
-	}
-
-	return false
+// verificar permisos de lectura por propietario, grupo u otros
+func hasReadPermission(file *os.File, superblock *structs.SuperBloque, inode *structs.Inodos, currentUser string) (bool, error) {
+	return hasInodePermission(file, superblock, inode, currentUser, PermRead)
 }
 
 func findFileAtPath(file *os.File, superblock *structs.SuperBloque, filePath string) (int64, error) {

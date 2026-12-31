@@ -1,0 +1,20 @@
+# Demostracion de reportes HTML y TXT en ExtreamFS
+# Flujo: sistema de archivos EXT2 con directorios, archivos y generacion de reportes visuales y de texto
+
+mkdisk -size=5 -unit=M -fit=FF
+fdisk -size=2 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=Principal
+fdisk -size=2 -unit=M -diskName=VDIC-A -type=E -fit=FF -name=Contenedor
+fdisk -size=512 -unit=K -diskName=VDIC-A -type=L -fit=FF -name=DatosLog
+mount -diskName=VDIC-A -name=Principal
+mkfs -id=271A -type=full
+login -user=root -pass=123 -id=271A
+mkdir -path=/proyectos/web -p
+mkfile -path=/proyectos/web/index.txt -size=64
+mkfile -path=/proyectos/resumen.txt -size=32
+rep -id=271A -path=reporte_disk.html -name=disk
+rep -id=271A -path=reporte_sb.html -name=sb
+rep -id=271A -path=reporte_tree.html -name=tree
+rep -id=271A -path=reporte_ls.html -name=ls -path_file_ls=/proyectos
+rep -id=271A -path=reporte_file.txt -name=file -path_file_ls=/proyectos/web/index.txt
+rep -id=271A -path=reporte_bm_ino.txt -name=bm_inode
+logout

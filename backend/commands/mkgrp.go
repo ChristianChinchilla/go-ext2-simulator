@@ -2,50 +2,63 @@ package commands
 
 import (
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 )
 
 func ExecuteMkgrp(groupName string) {
-	//verificar sesion activa
-	if !RequireActiveSession() {
-		return
-	}
+	_ = RunMkgrp(GetOutputWriter(), groupName)
+}
 
-	//validar parametros
-	if groupName == "" {
-		fmt.Println("Error: el parámetro -name es obligatorio para mkgrp.")
-		return
-	}
+func RunMkgrp(w io.Writer, groupName string) error {
+	return WithOutputWriter(w, func() error {
+		//verificar sesion activa
+		if err := RequireActiveSessionErr(); err != nil {
+			return err
+		}
 
-	//obtener sesion actual
-	session := GetCurrentSession()
-	if session == nil {
-		fmt.Println("Error: No se pudo obtener la sesión actual.")
-		return
-	}
+		//validar parametros
+		if groupName == "" {
+			err := fmt.Errorf("el parametro -name es obligatorio para mkgrp")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	//verificar que solo root puede crear grupos
-	if session.User != "root" {
-		fmt.Printf("Error: Solo el usuario 'root' puede crear grupos. Usuario actual: '%s'\n", session.User)
-		return
-	}
+		//obtener sesion actual
+		session := GetCurrentSession()
+		if session == nil {
+			err := fmt.Errorf("no se pudo obtener la sesion actual")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	//buscar la particion montada de la sesion
-	mounted := GetMountedPartition(session.PartitionID)
-	if mounted == nil {
-		fmt.Printf("Error: No se encontró la partición montada con ID '%s'.\n", session.PartitionID)
-		return
-	}
+		//verificar que solo root puede crear grupos
+		if session.User != "root" {
+			err := fmt.Errorf("solo el usuario 'root' puede crear grupos; usuario actual: '%s'", session.User)
+			outPrintf("Error: %v\n", err)
+			return err
+		}
 
-	//crear el grupo en el archivo users.txt
-	err := createGroupInUsersFile(mounted, groupName)
-	if err != nil {
-		fmt.Printf("Error al crear el grupo '%s': %v\n", groupName, err)
-		return
-	}
+		//buscar la particion montada de la sesion
+		mounted := GetMountedPartition(session.PartitionID)
+		if mounted == nil {
+			err := fmt.Errorf("no se encontro la particion montada con ID '%s'", session.PartitionID)
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	fmt.Printf("Grupo '%s' creado exitosamente.\n", groupName)
+		//crear el grupo en el archivo users.txt
+		err := createGroupInUsersFile(mounted, groupName)
+		if err != nil {
+			errMsg := fmt.Errorf("error al crear el grupo '%s': %v", groupName, err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+
+		outPrintf("Grupo '%s' creado exitosamente.\n", groupName)
+		return nil
+	})
 }
 
 // crear grupo en el archivo users.txt
@@ -70,7 +83,7 @@ func createGroupInUsersFile(mounted *MountedPartition, groupName string) error {
 		return fmt.Errorf("error al escribir users.txt: %v", err)
 	}
 
-	fmt.Printf("Linea agregada al users.txt: %d,G,%s\n", nextGID, groupName)
+	outPrintf("Linea agregada al users.txt: %d,G,%s\n", nextGID, groupName)
 	return nil
 }
 
@@ -97,14 +110,14 @@ func validateAndGetNextGID(content, groupName string) (int, error) {
 				continue
 			}
 
-			//verificar si el grupo ya existe
-			if tipo == "G" && gid != 0 && name == groupName {
-				return 0, fmt.Errorf("el grupo '%s' ya existe", groupName)
-			}
-
-			//actualizar el gid maximo
-			if gid > maxGID {
-				maxGID = gid
+			//verificar si el grupo ya existe y actualizar GID maximo solo para grupos
+			if tipo == "G" && gid != 0 {
+				if name == groupName {
+					return 0, fmt.Errorf("el grupo '%s' ya existe", groupName)
+				}
+				if gid > maxGID {
+					maxGID = gid
+				}
 			}
 		}
 	}

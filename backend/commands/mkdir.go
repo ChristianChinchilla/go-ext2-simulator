@@ -4,6 +4,7 @@ import (
 	"backend/structs"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -11,39 +12,50 @@ import (
 )
 
 func ExecuteMkdir(path string, parents bool) {
-	//verificar sesion activa
-	if !RequireActiveSession() {
-		return
-	}
+	_ = RunMkdir(GetOutputWriter(), path, parents)
+}
 
-	//validar parametros obligatorios
-	if path == "" {
-		fmt.Println("Error: el parámetro -path es obligatorio para mkdir.")
-		return
-	}
+func RunMkdir(w io.Writer, path string, parents bool) error {
+	return WithOutputWriter(w, func() error {
+		//verificar sesion activa
+		if err := RequireActiveSessionErr(); err != nil {
+			return err
+		}
 
-	//obtener sesion actual
-	session := GetCurrentSession()
-	if session == nil {
-		fmt.Println("Error: No se pudo obtener la sesión actual.")
-		return
-	}
+		//validar parametros obligatorios
+		if path == "" {
+			err := fmt.Errorf("el parametro -path es obligatorio para mkdir")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	//buscar la particion montada de la sesion
-	mounted := GetMountedPartition(session.PartitionID)
-	if mounted == nil {
-		fmt.Printf("Error: No se encontró la partición montada con ID '%s'.\n", session.PartitionID)
-		return
-	}
+		//obtener sesion actual
+		session := GetCurrentSession()
+		if session == nil {
+			err := fmt.Errorf("no se pudo obtener la sesion actual")
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	//crear el directorio
-	err := createDirectoryPath(mounted, path, parents, session)
-	if err != nil {
-		fmt.Printf("Error al crear el directorio '%s': %v\n", path, err)
-		return
-	}
+		//buscar la particion montada de la sesion
+		mounted := GetMountedPartition(session.PartitionID)
+		if mounted == nil {
+			err := fmt.Errorf("no se encontro la particion montada con ID '%s'", session.PartitionID)
+			outPrintf("Error: %v.\n", err)
+			return err
+		}
 
-	fmt.Printf("Directorio '%s' creado exitosamente.\n", path)
+		//crear el directorio
+		err := createDirectoryPath(mounted, path, parents, session)
+		if err != nil {
+			errMsg := fmt.Errorf("error al crear el directorio '%s': %v", path, err)
+			outPrintf("Error: %v\n", errMsg)
+			return errMsg
+		}
+
+		outPrintf("Directorio '%s' creado exitosamente.\n", path)
+		return nil
+	})
 }
 
 // crear directorio con todas las validaciones
@@ -65,7 +77,7 @@ func createDirectoryPath(mounted *MountedPartition, dirPath string, parents bool
 	}
 	defer file.Close()
 
-	_, superblock, err := getPartitionAndSuperblock(file, mounted)
+	partition, superblock, err := getPartitionAndSuperblock(file, mounted)
 	if err != nil {
 		return err
 	}
@@ -78,13 +90,14 @@ func createDirectoryPath(mounted *MountedPartition, dirPath string, parents bool
 
 	if exists {
 		//el directorio ya existe no hacer nada
-		fmt.Printf("El directorio '%s' ya existe.\n", dirPath)
+		outPrintf("El directorio '%s' ya existe.\n", dirPath)
 		return nil
 	}
 
 	//asegurar que los directorios padre existen
 	parentInode, err := ensureParentDirectoriesForMkdir(file, superblock, parsedPath, parents, session)
 	if err != nil {
+		_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 		return err
 	}
 
@@ -92,9 +105,11 @@ func createDirectoryPath(mounted *MountedPartition, dirPath string, parents bool
 	if session.User != "root" {
 		hasPermission, err := checkWritePermissionForMkdir(file, superblock, parentInode, session)
 		if err != nil {
+			_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 			return fmt.Errorf("error al verificar permisos: %v", err)
 		}
 		if !hasPermission {
+			_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 			return fmt.Errorf("sin permisos de escritura en el directorio padre")
 		}
 	}
@@ -102,7 +117,13 @@ func createDirectoryPath(mounted *MountedPartition, dirPath string, parents bool
 	//crear el directorio final
 	_, err = createDirectoryForMkdir(file, superblock, parentInode, parsedPath.FileName, session)
 	if err != nil {
+		_ = syncSuperblockWithBitmaps(file, partition.Part_start, superblock)
 		return fmt.Errorf("error al crear directorio: %v", err)
+	}
+
+	//persistir contadores actualizados en el superbloque
+	if err := syncSuperblockWithBitmaps(file, partition.Part_start, superblock); err != nil {
+		return fmt.Errorf("error al sincronizar superbloque: %v", err)
 	}
 
 	return nil
@@ -134,6 +155,15 @@ func ensureParentDirectoriesForMkdir(file *os.File, superblock *structs.SuperBlo
 		if err != nil {
 			if !parents {
 				return -1, fmt.Errorf("el directorio padre '%s' no existe. Use -p para crear directorios padre", dirName)
+			}
+			if session.User != "root" {
+				hasPermission, permErr := checkWritePermissionForMkdir(file, superblock, currentInodeIndex, session)
+				if permErr != nil {
+					return -1, fmt.Errorf("error al verificar permisos: %v", permErr)
+				}
+				if !hasPermission {
+					return -1, fmt.Errorf("sin permisos de escritura para crear directorio padre '%s'", dirName)
+				}
 			}
 			newDirInode, err := createDirectoryForMkdir(file, superblock, currentInodeIndex, dirName, session)
 			if err != nil {
@@ -173,7 +203,7 @@ func createDirectoryForMkdir(file *os.File, superblock *structs.SuperBloque, par
 	newDirInode.I_gid = 1
 	newDirInode.I_s = int64(binary.Size(structs.BloqueCarpeta{}))
 	newDirInode.I_type = '0'
-	newDirInode.I_perm = [3]byte{6, 6, 4}
+	newDirInode.I_perm = DefaultStandardPerm
 
 	currentTime := time.Now().Unix()
 	newDirInode.I_atime = currentTime //tiempo de acceso
@@ -242,7 +272,7 @@ func createDirectoryForMkdir(file *os.File, superblock *structs.SuperBloque, par
 		return -1, fmt.Errorf("error al agregar entrada al directorio padre: %v", err)
 	}
 
-	fmt.Printf("Directorio '%s' creado\n", dirName)
+	outPrintf("Directorio '%s' creado\n", dirName)
 	return newInodeIndex, nil
 }
 
@@ -256,30 +286,11 @@ func checkWritePermissionForMkdir(file *os.File, superblock *structs.SuperBloque
 		return false, fmt.Errorf("error al leer inodo del directorio: %v", err)
 	}
 
-	//si es root siempre tiene permisos
-	if session.User == "root" {
-		return true, nil
-	}
-
-	//obtener informacion del usuario actual
-	userInfo, err := getUserInfoForMkdir(file, superblock, session.User)
+	//verificar permiso de escritura usando representacion unificada de I_perm
+	hasWritePermission, err := hasInodePermission(file, superblock, &dirInode, session.User, PermWrite)
 	if err != nil {
 		return false, fmt.Errorf("error al obtener informacion del usuario: %v", err)
 	}
-
-	//determinar categoria del usuario
-	var permissionIndex int
-	if userInfo.UID == dirInode.I_uid {
-		permissionIndex = 0
-	} else if userInfo.GID == dirInode.I_gid {
-		permissionIndex = 1
-	} else {
-		permissionIndex = 2
-	}
-
-	//verificar permiso de escritura
-	permission := dirInode.I_perm[permissionIndex]
-	hasWritePermission := (permission & 2) != 0
 
 	return hasWritePermission, nil
 }

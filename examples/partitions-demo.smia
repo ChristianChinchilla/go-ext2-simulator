@@ -1,0 +1,15 @@
+# Demostracion de particiones en ExtreamFS
+# Flujo: disco virtual con particiones primarias, extendida, cadena de EBRs y particiones logicas
+
+mkdisk -size=6 -unit=M -fit=FF
+fdisk -size=1 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=Primaria1
+fdisk -size=1 -unit=M -diskName=VDIC-A -type=P -fit=BF -name=Primaria2
+fdisk -size=3 -unit=M -diskName=VDIC-A -type=E -fit=WF -name=Extendida1
+fdisk -size=512 -unit=K -diskName=VDIC-A -type=L -fit=FF -name=LogicaA
+fdisk -size=768 -unit=K -diskName=VDIC-A -type=L -fit=FF -name=LogicaB
+fdisk -size=512 -unit=K -diskName=VDIC-A -type=L -fit=FF -name=LogicaC
+mount -diskName=VDIC-A -name=Primaria1
+mount -diskName=VDIC-A -name=Primaria2
+mounted
+rep -id=271A -path=particiones_disk.html -name=disk
+rep -id=271A -path=particiones_mbr.html -name=mbr

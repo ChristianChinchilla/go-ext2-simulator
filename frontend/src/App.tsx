@@ -1,103 +1,390 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import './App.css';
+import type {
+  CommandResult,
+  DiskInfo,
+  NavSection,
+  PartitionInfo,
+  ReportItem,
+  SessionInfo,
+} from './types/extreamfs';
+import {
+  DISK_MUTATING_COMMAND_PATTERN,
+  isRepCommand,
+  quoteCommandArg,
+} from './types/extreamfs';
+import {
+  SESSION_STORAGE_KEY,
+  checkHealth,
+  createSession,
+  downloadReportRequest,
+  executeCommandRequest,
+  fetchDisksRequest,
+  fetchReportContentRequest,
+  fetchReportsRequest,
+  verifySession,
+} from './services/api';
+import { Sidebar } from './components/Sidebar';
+import { Header } from './components/Header';
+import { DashboardView } from './components/DashboardView';
+import { TerminalView } from './components/TerminalView';
+import { DisksView } from './components/DisksView';
+import { ReportsView } from './components/ReportsView';
+import type { DemoExample } from './data/demos';
+import { DEMO_EXAMPLES } from './data/demos';
+import { hasWorkspaceResources, matchesPreloadedDemoScript } from './utils/demoSafety';
 
-interface CommandResult {
-  command: string;
-  output: string;
-  timestamp: string;
-  isError?: boolean;
-}
-
-interface BackendResponse {
-  success: boolean;
-  output: string;
-  error?: string;
-}
+let nextOutputSequence = 0;
 
 const App: React.FC = () => {
+  const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
   const [commands, setCommands] = useState<string>('');
   const [output, setOutput] = useState<CommandResult[]>([]);
   const [isExecuting, setIsExecuting] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const outputRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const lineNumbersRef = useRef<HTMLDivElement>(null);
+  const [sessionInfo, setSessionInfo] = useState<SessionInfo | null>(null);
 
-  const BACKEND_URL = 'http://localhost:8080';
+  const [reports, setReports] = useState<ReportItem[]>([]);
+  const [isLoadingReports, setIsLoadingReports] = useState(false);
+  const [reportsError, setReportsError] = useState<string | null>(null);
+  const [selectedReport, setSelectedReport] = useState<ReportItem | null>(null);
+  const [reportContent, setReportContent] = useState<string>('');
+  const [isLoadingContent, setIsLoadingContent] = useState(false);
+  const [contentError, setContentError] = useState<string | null>(null);
 
-  
-  useEffect(() => {
-    checkBackendConnection();
+  const [disks, setDisks] = useState<DiskInfo[]>([]);
+  const [isLoadingDisks, setIsLoadingDisks] = useState(false);
+  const [disksError, setDisksError] = useState<string | null>(null);
+  const [diskActionError, setDiskActionError] = useState<string | null>(null);
+  const [diskActionKey, setDiskActionKey] = useState<string | null>(null);
+  const [isCreatingDemoSession, setIsCreatingDemoSession] = useState(false);
+  const [demoSessionError, setDemoSessionError] = useState<string | null>(null);
+
+  const sessionIdRef = useRef<string | null>(
+    typeof window !== 'undefined' ? window.sessionStorage.getItem(SESSION_STORAGE_KEY) : null
+  );
+
+  const saveSession = useCallback((info: SessionInfo | null) => {
+    sessionIdRef.current = info ? info.sessionId : null;
+    setSessionInfo(info);
+    if (typeof window === 'undefined') return;
+    if (info) {
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, info.sessionId);
+    } else {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    }
   }, []);
 
+  const addToOutput = useCallback((command: string, result: string, isError: boolean = false) => {
+    nextOutputSequence += 1;
+    const entryId = `out-${nextOutputSequence}`;
+    const timestamp = new Date().toLocaleTimeString();
+    setOutput((prev) => [
+      ...prev,
+      {
+        id: entryId,
+        command,
+        output: result,
+        timestamp,
+        isError,
+      },
+    ]);
+  }, []);
 
-  useEffect(() => {
-    if (outputRef.current) {
-      outputRef.current.scrollTop = outputRef.current.scrollHeight;
-    }
-  }, [output]);
+  const ensureSession = useCallback(
+    async (forceNew: boolean = false): Promise<string | null> => {
+      if (!forceNew && sessionIdRef.current) {
+        try {
+          const { status, data } = await verifySession(sessionIdRef.current);
+          if (status === 200 && data?.success && data.sessionId) {
+            saveSession({
+              sessionId: data.sessionId,
+              expiresInSeconds: data.expiresInSeconds ?? 1800,
+              maxDisks: data.maxDisks ?? 5,
+              maxStorageBytes: data.maxStorageBytes ?? 50 * 1024 * 1024,
+            });
+            return data.sessionId;
+          }
+        } catch {
+          return null;
+        }
+        saveSession(null);
+      }
 
-  
-  const handleTextareaScroll = () => {
-    if (textareaRef.current && lineNumbersRef.current) {
-      lineNumbersRef.current.scrollTop = textareaRef.current.scrollTop;
-    }
-  };
+      try {
+        const { status, data } = await createSession();
+        if (status >= 200 && status < 300 && data?.success && data.sessionId) {
+          saveSession({
+            sessionId: data.sessionId,
+            expiresInSeconds: data.expiresInSeconds ?? 1800,
+            maxDisks: data.maxDisks ?? 5,
+            maxStorageBytes: data.maxStorageBytes ?? 50 * 1024 * 1024,
+          });
+          return data.sessionId;
+        }
+        addToOutput('', data?.error || 'No se pudo iniciar una sesion aislada en el servidor', true);
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    [addToOutput, saveSession]
+  );
 
-  const checkBackendConnection = async () => {
+  const fetchReports = useCallback(
+    async (overrideSessionId?: string) => {
+      const activeId = overrideSessionId || sessionIdRef.current;
+      if (!activeId) {
+        setReports([]);
+        return;
+      }
+
+      setIsLoadingReports(true);
+      setReportsError(null);
+      try {
+        const { status, data } = await fetchReportsRequest(activeId);
+        if (status === 401) {
+          saveSession(null);
+          setReports([]);
+          setSelectedReport(null);
+          setReportContent('');
+          setReportsError('La sesion expiro al consultar los reportes.');
+          return;
+        }
+        if (status === 200 && data?.success) {
+          const list = Array.isArray(data.reports) ? data.reports : [];
+          setReports(list);
+          setSelectedReport((prev) => {
+            if (!prev) return null;
+            return list.find((item) => item.id === prev.id) || null;
+          });
+        } else {
+          setReportsError(data?.error || 'No se pudo obtener el listado de reportes.');
+        }
+      } catch {
+        setReportsError('Error de conexion al consultar los reportes.');
+      } finally {
+        setIsLoadingReports(false);
+      }
+    },
+    [saveSession]
+  );
+
+  const fetchDisks = useCallback(
+    async (overrideSessionId?: string) => {
+      const activeId = overrideSessionId || sessionIdRef.current;
+      if (!activeId) {
+        setDisks([]);
+        return;
+      }
+
+      setIsLoadingDisks(true);
+      setDisksError(null);
+      try {
+        const { status, data } = await fetchDisksRequest(activeId);
+        if (status === 401) {
+          saveSession(null);
+          setDisks([]);
+          setDisksError('La sesion expiro al consultar los discos virtuales.');
+          return;
+        }
+        if (status === 200 && data?.success) {
+          setDisks(Array.isArray(data.disks) ? data.disks : []);
+        } else {
+          setDisksError(data?.error || 'No se pudo obtener el listado de discos virtuales.');
+        }
+      } catch {
+        setDisksError('Error de conexion al consultar los discos virtuales.');
+      } finally {
+        setIsLoadingDisks(false);
+      }
+    },
+    [saveSession]
+  );
+
+  const handleViewReport = useCallback(
+    async (report: ReportItem) => {
+      const activeId = sessionIdRef.current || (await ensureSession(false));
+      if (!activeId) {
+        setContentError('No hay una sesion valida para consultar este reporte.');
+        return;
+      }
+
+      setSelectedReport(report);
+      setIsLoadingContent(true);
+      setContentError(null);
+      setReportContent('');
+
+      try {
+        const res = await fetchReportContentRequest(activeId, report.id);
+        if (res.status === 401) {
+          saveSession(null);
+          setContentError('La sesion expiro. Recarga o ejecuta un comando para iniciar una nueva sesion.');
+          return;
+        }
+        if (!res.ok) {
+          setContentError(res.error || `Error HTTP ${res.status}`);
+          return;
+        }
+        setReportContent(res.text);
+      } catch {
+        setContentError('No se pudo cargar el contenido del reporte.');
+      } finally {
+        setIsLoadingContent(false);
+      }
+    },
+    [ensureSession, saveSession]
+  );
+
+  const handleDownloadReport = useCallback(
+    async (report: ReportItem) => {
+      const activeId = sessionIdRef.current || (await ensureSession(false));
+      if (!activeId) {
+        setReportsError('No hay una sesion valida para descargar este reporte.');
+        return;
+      }
+
+      setReportsError(null);
+      try {
+        const res = await downloadReportRequest(activeId, report.id);
+        if (res.status === 401) {
+          saveSession(null);
+          setReportsError('La sesion expiro al intentar descargar el reporte.');
+          return;
+        }
+        if (!res.ok || !res.blob) {
+          setReportsError(res.error || `Error HTTP ${res.status}`);
+          return;
+        }
+        const objectUrl = window.URL.createObjectURL(res.blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = report.name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(objectUrl);
+      } catch {
+        setReportsError('Error de conexion al descargar el reporte.');
+      }
+    },
+    [ensureSession, saveSession]
+  );
+
+  const handlePartitionMountToggle = useCallback(
+    async (diskName: string, partition: PartitionInfo) => {
+      const activeId = sessionIdRef.current || (await ensureSession(false));
+      if (!activeId) {
+        setDiskActionError('No hay una sesion valida para operar sobre el disco.');
+        return;
+      }
+
+      const command =
+        partition.mounted && partition.mountId
+          ? `unmount -id=${quoteCommandArg(partition.mountId)}`
+          : `mount -diskName=${quoteCommandArg(diskName)} -name=${quoteCommandArg(partition.name)}`;
+      const actionId = `${diskName}:${partition.name}`;
+
+      setDiskActionKey(actionId);
+      setDiskActionError(null);
+
+      try {
+        const { status, data } = await executeCommandRequest(activeId, command);
+
+        if (status === 401) {
+          saveSession(null);
+          setDisks([]);
+          setReports([]);
+          setSelectedReport(null);
+          setReportContent('');
+          const renewed = await ensureSession(true);
+          if (renewed) {
+            await Promise.all([fetchDisks(renewed), fetchReports(renewed)]);
+          }
+          setDiskActionError('La sesion anterior expiro. Se inicio una nueva sesion aislada.');
+          return;
+        }
+
+        if (status < 200 || status >= 300 || !data) {
+          const detail = data?.error || `Error HTTP ${status}`;
+          setDiskActionError(detail);
+          addToOutput(command, detail, true);
+          return;
+        }
+
+        if (data.success) {
+          addToOutput(command, data.output || 'Operacion completada exitosamente', false);
+        } else {
+          const msg = data.error || 'Error al ejecutar la operacion sobre la particion';
+          setDiskActionError(msg);
+          addToOutput(command, msg, true);
+        }
+        await fetchDisks(activeId);
+      } catch {
+        const msg = 'Error de conexion al operar sobre la particion.';
+        setDiskActionError(msg);
+        addToOutput(command, msg, true);
+      } finally {
+        setDiskActionKey(null);
+      }
+    },
+    [addToOutput, ensureSession, fetchDisks, fetchReports, saveSession]
+  );
+
+  const checkBackendConnection = useCallback(async () => {
     try {
-      const response = await fetch(`${BACKEND_URL}/health`);
-      if (response.ok) {
+      const ok = await checkHealth();
+      if (ok) {
         setIsConnected(true);
         addToOutput('', 'Conectado al backend ExtreamFS', false);
+        const sid = await ensureSession(false);
+        if (sid) {
+          await Promise.all([fetchDisks(sid), fetchReports(sid)]);
+        }
       } else {
         setIsConnected(false);
-        addToOutput('', 'Error de conexión con el backend', true);
+        saveSession(null);
+        addToOutput('', 'Error de conexion con el backend', true);
       }
-    } catch (error) {
+    } catch {
       setIsConnected(false);
-      addToOutput('', 'Backend no disponible. Asegúrate de que esté ejecutándose en puerto 8080', true);
+      saveSession(null);
+      addToOutput('', 'Backend no disponible. Verifica que este ejecutandose en el puerto 8080', true);
     }
-  };
+  }, [addToOutput, ensureSession, fetchDisks, fetchReports, saveSession]);
+
+  useEffect(() => {
+    checkBackendConnection();
+  }, [checkBackendConnection]);
 
   const handleFileLoad = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
-   
     if (!file.name.endsWith('.smia')) {
-      addToOutput('', 'Error: Solo se permiten archivos con extensión .smia', true);
+      addToOutput('', 'Error: solo se permiten archivos con extension .smia', true);
       return;
     }
 
-    setIsLoading(true);
+    setIsLoadingFile(true);
     const reader = new FileReader();
-    
+
     reader.onload = (e) => {
       const content = e.target?.result as string;
       setCommands(content);
       addToOutput('', `Archivo "${file.name}" cargado exitosamente`, false);
-      setIsLoading(false);
+      setIsLoadingFile(false);
     };
 
     reader.onerror = () => {
       addToOutput('', 'Error al leer el archivo', true);
-      setIsLoading(false);
+      setIsLoadingFile(false);
     };
 
     reader.readAsText(file);
-  };
-
-  const addToOutput = (command: string, result: string, isError: boolean = false) => {
-    const timestamp = new Date().toLocaleTimeString();
-    setOutput(prev => [...prev, {
-      command,
-      output: result,
-      timestamp,
-      isError
-    }]);
   };
 
   const executeCommands = async () => {
@@ -107,204 +394,276 @@ const App: React.FC = () => {
     }
 
     if (!isConnected) {
-      addToOutput('', 'No hay conexión con el backend. Verifica que esté ejecutándose.', true);
+      addToOutput('', 'No hay conexion con el backend. Verifica que este ejecutandose.', true);
+      return;
+    }
+
+    const matchedDemo = matchesPreloadedDemoScript(commands, DEMO_EXAMPLES);
+    if (matchedDemo && hasWorkspaceResources(disks.length, reports.length)) {
+      addToOutput(
+        '',
+        `La demostracion "${matchedDemo.fileName}" solo puede ejecutarse en un espacio de trabajo vacio para proteger los discos y reportes existentes. Abre "Cargar demostracion" en el Dashboard para iniciar una nueva sesion aislada sin modificar la actual.`,
+        true
+      );
       return;
     }
 
     setIsExecuting(true);
-    const commandLines = commands.split('\n').filter(line => line.trim());
+    setDiskActionError(null);
+    const activeSessionId = sessionIdRef.current || (await ensureSession(false));
+    if (!activeSessionId) {
+      addToOutput('', 'No se pudo obtener una sesion valida del servidor', true);
+      setIsExecuting(false);
+      return;
+    }
+
+    const commandLines = commands.split('\n').filter((line) => line.trim());
 
     for (const command of commandLines) {
-      if (command.trim().startsWith('#') || !command.trim()) continue;
+      const trimmed = command.trim();
+      if (trimmed.startsWith('#') || !trimmed) continue;
 
       try {
-        addToOutput(command.trim(), 'Ejecutando...', false);
-        
-        const response = await fetch(`${BACKEND_URL}/execute`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ command: command.trim() }),
-        });
+        addToOutput(trimmed, 'Ejecutando...', false);
+        const { status, statusText, data } = await executeCommandRequest(activeSessionId, trimmed);
 
-        if (response.ok) {
-          const result: BackendResponse = await response.json();
-          
-          setOutput(prev => prev.slice(0, -1));
-          
-          if (result.success) {
-            addToOutput(command.trim(), result.output || 'Comando ejecutado exitosamente', false);
+        if (status >= 200 && status < 300 && data) {
+          setOutput((prev) => prev.slice(0, -1));
+          if (data.success) {
+            addToOutput(trimmed, data.output || 'Comando ejecutado exitosamente', false);
+            if (isRepCommand(trimmed)) {
+              await fetchReports(activeSessionId);
+            }
+            if (DISK_MUTATING_COMMAND_PATTERN.test(trimmed)) {
+              await fetchDisks(activeSessionId);
+            }
           } else {
-            addToOutput(command.trim(), result.error || 'Error desconocido', true);
+            addToOutput(trimmed, data.error || 'Error desconocido', true);
           }
+        } else if (status === 401) {
+          setOutput((prev) => prev.slice(0, -1));
+          saveSession(null);
+          setDisks([]);
+          setReports([]);
+          setSelectedReport(null);
+          setReportContent('');
+          const renewed = await ensureSession(true);
+          if (renewed) {
+            await Promise.all([fetchDisks(renewed), fetchReports(renewed)]);
+          }
+          addToOutput(
+            trimmed,
+            renewed
+              ? 'La sesion anterior expiro. Se creo una nueva sesion aislada; ejecuta nuevamente tus comandos.'
+              : 'La sesion expiro y no se pudo crear una nueva sesion.',
+            true
+          );
+          break;
         } else {
-          setOutput(prev => prev.slice(0, -1));
-          addToOutput(command.trim(), `Error HTTP: ${response.status} - ${response.statusText}`, true);
+          setOutput((prev) => prev.slice(0, -1));
+          const detail = data?.error || `Error HTTP: ${status} - ${statusText}`;
+          addToOutput(trimmed, detail, true);
         }
       } catch (error) {
-        setOutput(prev => prev.slice(0, -1));
-        addToOutput(command.trim(), `Error de conexión: ${error}`, true);
+        setOutput((prev) => prev.slice(0, -1));
+        addToOutput(trimmed, `Error de conexion: ${error}`, true);
       }
 
-     
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await new Promise((resolve) => setTimeout(resolve, 200));
     }
 
     setIsExecuting(false);
   };
 
-  const clearOutput = () => {
-    setOutput([]);
-  };
+  const handleRefreshAll = useCallback(async () => {
+    const sid = sessionIdRef.current || (await ensureSession(false));
+    if (sid) {
+      await Promise.all([fetchDisks(sid), fetchReports(sid)]);
+    }
+  }, [ensureSession, fetchDisks, fetchReports]);
 
-  const triggerFileInput = () => {
-    fileInputRef.current?.click();
-  };
+  const handleSelectReportFromDashboard = useCallback(
+    (report: ReportItem) => {
+      setActiveSection('reports');
+      void handleViewReport(report);
+    },
+    [handleViewReport]
+  );
 
-  const reconnectBackend = () => {
-    addToOutput('', 'Intentando reconectar...', false);
-    checkBackendConnection();
-  };
+  const handleLoadDemo = useCallback(
+    (demo: DemoExample) => {
+      if (hasWorkspaceResources(disks.length, reports.length)) {
+        addToOutput(
+          '',
+          `No se cargo "${demo.fileName}" sobre la sesion actual porque ya contiene recursos. Inicia una nueva sesion desde "Cargar demostracion".`,
+          true
+        );
+        return;
+      }
+      setCommands(demo.script);
+      addToOutput(
+        '',
+        `Demostracion "${demo.title}" (${demo.fileName}) cargada en el editor. Revisa los comandos y pulsa Ejecutar.`,
+        false
+      );
+      setActiveSection('terminal');
+    },
+    [addToOutput, disks.length, reports.length]
+  );
+
+  const handleStartNewSessionAndLoadDemo = useCallback(
+    async (demo: DemoExample): Promise<boolean> => {
+      setIsCreatingDemoSession(true);
+      setDemoSessionError(null);
+
+      try {
+        const { status, data } = await createSession();
+        if (status >= 200 && status < 300 && data?.success && data.sessionId) {
+          const newSession: SessionInfo = {
+            sessionId: data.sessionId,
+            expiresInSeconds: data.expiresInSeconds ?? 1800,
+            maxDisks: data.maxDisks ?? 5,
+            maxStorageBytes: data.maxStorageBytes ?? 50 * 1024 * 1024,
+          };
+
+          // cambiar a la nueva sesion sin eliminar ni modificar el workspace anterior
+          saveSession(newSession);
+          setDisks([]);
+          setReports([]);
+          setSelectedReport(null);
+          setReportContent('');
+          setContentError(null);
+          setDisksError(null);
+          setReportsError(null);
+          setDiskActionError(null);
+
+          setCommands(demo.script);
+          addToOutput(
+            '',
+            `Se inicio una nueva sesion aislada sin modificar la anterior. Demostracion "${demo.title}" (${demo.fileName}) cargada en el editor. Revisa los comandos y pulsa Ejecutar.`,
+            false
+          );
+          setActiveSection('terminal');
+          await Promise.all([fetchDisks(newSession.sessionId), fetchReports(newSession.sessionId)]);
+          return true;
+        }
+
+        setDemoSessionError(
+          data?.error || 'No se pudo crear una nueva sesion aislada en el servidor.'
+        );
+        return false;
+      } catch {
+        setDemoSessionError('Error de conexion al solicitar una nueva sesion aislada.');
+        return false;
+      } finally {
+        setIsCreatingDemoSession(false);
+      }
+    },
+    [addToOutput, fetchDisks, fetchReports, saveSession]
+  );
 
   return (
-    <div className="app">
-      {/* Header */}
-      <header className="header">
-        <div className="header-content">
-          <h1 className="title">
-            ExtreamFS
-          </h1>
-          <div className="status-indicator">
-            <span className="status-text">
-              {isExecuting ? 'Ejecutando...' : isConnected ? 'Conectado' : 'Desconectado'}
-            </span>
-            {!isConnected && (
-              <button className="btn btn-sm btn-secondary" onClick={reconnectBackend}>
-                Reconectar
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
+    <div className="app-shell">
+      <Sidebar
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+        disksCount={disks.length}
+        reportsCount={reports.length}
+        outputCount={output.length}
+        isConnected={isConnected}
+        sessionInfo={sessionInfo}
+        isMobileOpen={isMobileMenuOpen}
+        onCloseMobile={() => setIsMobileMenuOpen(false)}
+      />
 
-      {/* Main Content */}
-      <main className="main-content">
-        {/* Left Panel - Commands */}
-        <div className="panel commands-panel">
-          <div className="panel-header">
-            <h2 className="panel-title">
-              Comandos
-            </h2>
-            <div className="panel-actions">
-              <button 
-                className="btn btn-secondary"
-                onClick={triggerFileInput}
-                disabled={isLoading}
-              >
-                {isLoading ? (
-                  <>
-                    Cargando...
-                  </>
-                ) : (
-                  <>
-                    Cargar .smia
-                  </>
-                )}
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".smia"
-                onChange={handleFileLoad}
-                style={{ display: 'none' }}
-              />
-            </div>
-          </div>
-          
-          <div className="textarea-container">
-            <textarea
-              ref={textareaRef} 
-              className="commands-textarea"
-              value={commands}
-              onChange={(e) => setCommands(e.target.value)}
-              onScroll={handleTextareaScroll} 
-              placeholder="# Escribe tus comandos aquí..."
-              spellCheck={false}
+      <div className="app-main">
+        <Header
+          activeSection={activeSection}
+          isConnected={isConnected}
+          isExecuting={isExecuting}
+          isRefreshing={isLoadingDisks || isLoadingReports}
+          sessionInfo={sessionInfo}
+          onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
+          onReconnect={() => {
+            addToOutput('', 'Intentando reconectar...', false);
+            void checkBackendConnection();
+          }}
+          onRefreshAll={() => void handleRefreshAll()}
+        />
+
+        <main className="page-content">
+          {activeSection === 'dashboard' && (
+            <DashboardView
+              disks={disks}
+              reports={reports}
+              sessionInfo={sessionInfo}
+              isConnected={isConnected}
+              isLoadingDisks={isLoadingDisks}
+              isLoadingReports={isLoadingReports}
+              disksError={disksError}
+              reportsError={reportsError}
+              isCreatingDemoSession={isCreatingDemoSession}
+              demoSessionError={demoSessionError}
+              onNavigate={setActiveSection}
+              onSelectReport={handleSelectReportFromDashboard}
+              onLoadDemo={handleLoadDemo}
+              onStartNewSessionAndLoadDemo={handleStartNewSessionAndLoadDemo}
+              onClearDemoSessionError={() => setDemoSessionError(null)}
             />
-            <div ref={lineNumbersRef} className="line-numbers"> 
-              {commands.split('\n').map((_, index) => (
-                <div key={index} className="line-number">
-                  {index + 1}
-                </div>
-              ))}
-            </div>
-          </div>
+          )}
 
-          <div className="panel-footer">
-            <button
-              className="btn btn-primary"
-              onClick={executeCommands}
-              disabled={isExecuting || !commands.trim() || !isConnected}
-            >
-              {isExecuting ? (
-                <>
-                  Ejecutando...
-                </>
-              ) : (
-                <>
-                  Ejecutar
-                </>
-              )}
-            </button>
-          </div>
-        </div>
+          {activeSection === 'terminal' && (
+            <TerminalView
+              commands={commands}
+              onCommandsChange={setCommands}
+              output={output}
+              isExecuting={isExecuting}
+              isLoadingFile={isLoadingFile}
+              isConnected={isConnected}
+              onExecute={() => void executeCommands()}
+              onClearOutput={() => setOutput([])}
+              onFileLoad={handleFileLoad}
+            />
+          )}
 
-        {/* Right Panel - Output */}
-        <div className="panel output-panel">
-          <div className="panel-header">
-            <h2 className="panel-title">
-              Salida del Terminal
-            </h2>
-            <div className="panel-actions">
-              <button 
-                className="btn btn-danger"
-                onClick={clearOutput}
-                disabled={output.length === 0}
-              >
-                Limpiar
-              </button>
-            </div>
-          </div>
+          {activeSection === 'disks' && (
+            <DisksView
+              disks={disks}
+              isLoading={isLoadingDisks}
+              isConnected={isConnected}
+              isExecuting={isExecuting}
+              disksError={disksError}
+              actionError={diskActionError}
+              actionKey={diskActionKey}
+              onRefresh={() => void fetchDisks()}
+              onDismissActionError={() => setDiskActionError(null)}
+              onToggleMount={(diskName, part) => void handlePartitionMountToggle(diskName, part)}
+              onNavigateTerminal={setActiveSection}
+            />
+          )}
 
-          <div className="output-container" ref={outputRef}>
-            {output.length === 0 ? (
-              <div className="output-empty">
-                <p>No hay salida que mostrar</p>
-                <small>Ejecuta algunos comandos para ver los resultados aquí</small>
-              </div>
-            ) : (
-              output.map((result, index) => (
-                <div 
-                  key={index} 
-                  className={`output-entry ${result.isError ? 'error' : 'success'}`}
-                >
-                  {result.command && (
-                    <div className="command-line">
-                      <span className="prompt">╰─➤</span>
-                      <span className="command">{result.command}</span>
-                      <span className="timestamp">{result.timestamp}</span>
-                    </div>
-                  )}
-                  <div className="output-line">
-                    <pre>{result.output}</pre>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </main>
+          {activeSection === 'reports' && (
+            <ReportsView
+              reports={reports}
+              isLoadingList={isLoadingReports}
+              isConnected={isConnected}
+              reportsError={reportsError}
+              selectedReport={selectedReport}
+              reportContent={reportContent}
+              isLoadingContent={isLoadingContent}
+              contentError={contentError}
+              onRefresh={() => void fetchReports()}
+              onViewReport={(report) => void handleViewReport(report)}
+              onDownloadReport={(report) => void handleDownloadReport(report)}
+              onCloseReport={() => {
+                setSelectedReport(null);
+                setReportContent('');
+                setContentError(null);
+              }}
+            />
+          )}
+        </main>
+      </div>
     </div>
   );
 };
