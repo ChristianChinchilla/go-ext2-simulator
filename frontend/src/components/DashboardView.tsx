@@ -29,9 +29,13 @@ interface DashboardViewProps {
   isLoadingReports: boolean;
   disksError: string | null;
   reportsError: string | null;
+  isCreatingDemoSession: boolean;
+  demoSessionError: string | null;
   onNavigate: (section: NavSection) => void;
   onSelectReport: (report: ReportItem) => void;
   onLoadDemo: (demo: DemoExample) => void;
+  onStartNewSessionAndLoadDemo: (demo: DemoExample) => Promise<boolean>;
+  onClearDemoSessionError: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -43,9 +47,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   isLoadingReports,
   disksError,
   reportsError,
+  isCreatingDemoSession,
+  demoSessionError,
   onNavigate,
   onSelectReport,
   onLoadDemo,
+  onStartNewSessionAndLoadDemo,
+  onClearDemoSessionError,
 }) => {
   const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
   const validDisks = disks.filter((d) => !d.corrupted);
@@ -412,10 +420,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <DemoSelectorModal
         isOpen={isDemoModalOpen}
         existingDisksCount={disks.length}
-        onClose={() => setIsDemoModalOpen(false)}
+        existingReportsCount={reports.length}
+        isCreatingSession={isCreatingDemoSession}
+        sessionError={demoSessionError}
+        onClose={() => {
+          onClearDemoSessionError();
+          setIsDemoModalOpen(false);
+        }}
         onSelectDemo={(demo) => {
+          onClearDemoSessionError();
           setIsDemoModalOpen(false);
           onLoadDemo(demo);
+        }}
+        onStartNewSessionAndLoadDemo={async (demo) => {
+          const ok = await onStartNewSessionAndLoadDemo(demo);
+          if (ok) {
+            setIsDemoModalOpen(false);
+          }
         }}
       />
     </div>

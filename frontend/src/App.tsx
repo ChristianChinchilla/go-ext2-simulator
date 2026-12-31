@@ -31,6 +31,8 @@ import { TerminalView } from './components/TerminalView';
 import { DisksView } from './components/DisksView';
 import { ReportsView } from './components/ReportsView';
 import type { DemoExample } from './data/demos';
+import { DEMO_EXAMPLES } from './data/demos';
+import { hasWorkspaceResources, matchesPreloadedDemoScript } from './utils/demoSafety';
 
 let nextOutputSequence = 0;
 
@@ -58,6 +60,8 @@ const App: React.FC = () => {
   const [disksError, setDisksError] = useState<string | null>(null);
   const [diskActionError, setDiskActionError] = useState<string | null>(null);
   const [diskActionKey, setDiskActionKey] = useState<string | null>(null);
+  const [isCreatingDemoSession, setIsCreatingDemoSession] = useState(false);
+  const [demoSessionError, setDemoSessionError] = useState<string | null>(null);
 
   const sessionIdRef = useRef<string | null>(
     typeof window !== 'undefined' ? window.sessionStorage.getItem(SESSION_STORAGE_KEY) : null
@@ -394,6 +398,16 @@ const App: React.FC = () => {
       return;
     }
 
+    const matchedDemo = matchesPreloadedDemoScript(commands, DEMO_EXAMPLES);
+    if (matchedDemo && hasWorkspaceResources(disks.length, reports.length)) {
+      addToOutput(
+        '',
+        `La demostracion "${matchedDemo.fileName}" solo puede ejecutarse en un espacio de trabajo vacio para proteger los discos y reportes existentes. Abre "Cargar demostracion" en el Dashboard para iniciar una nueva sesion aislada sin modificar la actual.`,
+        true
+      );
+      return;
+    }
+
     setIsExecuting(true);
     setDiskActionError(null);
     const activeSessionId = sessionIdRef.current || (await ensureSession(false));
@@ -478,6 +492,14 @@ const App: React.FC = () => {
 
   const handleLoadDemo = useCallback(
     (demo: DemoExample) => {
+      if (hasWorkspaceResources(disks.length, reports.length)) {
+        addToOutput(
+          '',
+          `No se cargo "${demo.fileName}" sobre la sesion actual porque ya contiene recursos. Inicia una nueva sesion desde "Cargar demostracion".`,
+          true
+        );
+        return;
+      }
       setCommands(demo.script);
       addToOutput(
         '',
@@ -486,7 +508,58 @@ const App: React.FC = () => {
       );
       setActiveSection('terminal');
     },
-    [addToOutput]
+    [addToOutput, disks.length, reports.length]
+  );
+
+  const handleStartNewSessionAndLoadDemo = useCallback(
+    async (demo: DemoExample): Promise<boolean> => {
+      setIsCreatingDemoSession(true);
+      setDemoSessionError(null);
+
+      try {
+        const { status, data } = await createSession();
+        if (status >= 200 && status < 300 && data?.success && data.sessionId) {
+          const newSession: SessionInfo = {
+            sessionId: data.sessionId,
+            expiresInSeconds: data.expiresInSeconds ?? 1800,
+            maxDisks: data.maxDisks ?? 5,
+            maxStorageBytes: data.maxStorageBytes ?? 50 * 1024 * 1024,
+          };
+
+          // cambiar a la nueva sesion sin eliminar ni modificar el workspace anterior
+          saveSession(newSession);
+          setDisks([]);
+          setReports([]);
+          setSelectedReport(null);
+          setReportContent('');
+          setContentError(null);
+          setDisksError(null);
+          setReportsError(null);
+          setDiskActionError(null);
+
+          setCommands(demo.script);
+          addToOutput(
+            '',
+            `Se inicio una nueva sesion aislada sin modificar la anterior. Demostracion "${demo.title}" (${demo.fileName}) cargada en el editor. Revisa los comandos y pulsa Ejecutar.`,
+            false
+          );
+          setActiveSection('terminal');
+          await Promise.all([fetchDisks(newSession.sessionId), fetchReports(newSession.sessionId)]);
+          return true;
+        }
+
+        setDemoSessionError(
+          data?.error || 'No se pudo crear una nueva sesion aislada en el servidor.'
+        );
+        return false;
+      } catch {
+        setDemoSessionError('Error de conexion al solicitar una nueva sesion aislada.');
+        return false;
+      } finally {
+        setIsCreatingDemoSession(false);
+      }
+    },
+    [addToOutput, fetchDisks, fetchReports, saveSession]
   );
 
   return (
@@ -529,9 +602,13 @@ const App: React.FC = () => {
               isLoadingReports={isLoadingReports}
               disksError={disksError}
               reportsError={reportsError}
+              isCreatingDemoSession={isCreatingDemoSession}
+              demoSessionError={demoSessionError}
               onNavigate={setActiveSection}
               onSelectReport={handleSelectReportFromDashboard}
               onLoadDemo={handleLoadDemo}
+              onStartNewSessionAndLoadDemo={handleStartNewSessionAndLoadDemo}
+              onClearDemoSessionError={() => setDemoSessionError(null)}
             />
           )}
 

@@ -4,8 +4,9 @@ Este directorio contiene tres scripts `.smia` listos para explorar el simulador 
 
 ## Requisitos generales
 
-- Ejecutar cada script preferiblemente en una sesion nueva y vacia para que el primer disco generado corresponda a `VDIC-A` y el identificador de montaje inicial sea `271A`.
-- Ninguno de los scripts elimina discos (`rmdisk`) ni utiliza banderas de sobrescritura forzada (`-f` / `-overwrite`), por lo que no destruyen ni reemplazan recursos existentes.
+- Los scripts precargados utilizan nombres e identificadores fijos (`VDIC-A` y `271A`), por lo que en la interfaz web solo se ejecutan sobre espacios de trabajo nuevos y vacios para evitar alterar o reformatear recursos existentes.
+- Si la sesion activa ya tiene discos o reportes, el selector de demostraciones ofrece iniciar una nueva sesion aislada sin eliminar ni modificar la sesion anterior.
+- Ninguno de los scripts elimina discos (`rmdisk`) ni utiliza banderas de sobrescritura forzada (`-f` / `-overwrite`).
 - Todos los scripts operan por debajo de los limites predeterminados de cada espacio de trabajo (`MAX_DISKS_PER_SESSION=5` y `MAX_WORKSPACE_STORAGE_BYTES=50 MB`).
 
 ## Ejemplos incluidos
