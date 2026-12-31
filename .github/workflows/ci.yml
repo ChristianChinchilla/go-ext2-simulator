@@ -1,0 +1,107 @@
+name: CI ExtreamFS
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend Go (pruebas, race y compilacion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Go segun go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: true
+          cache-dependency-path: backend/go.mod
+
+      - name: Analisis estatico con go vet
+        run: go vet ./...
+
+      - name: Ejecutar pruebas unitarias con cobertura y sin omisiones
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -v -count=1 -covermode=atomic -coverprofile=coverage.out ./... | tee test-output.log
+          if grep -q '^--- SKIP:' test-output.log; then
+            echo "Error: se detectaron pruebas omitidas en Linux amd64"
+            grep '^--- SKIP:' test-output.log
+            exit 1
+          fi
+          go tool cover -func=coverage.out | tee coverage-summary.txt
+          {
+            echo "### Cobertura Backend Go"
+            echo '```text'
+            tail -n 1 coverage-summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Ejecutar detector de condiciones de carrera
+        run: go test -race -count=1 ./...
+
+      - name: Compilar paquetes del backend
+        run: go build ./...
+
+      - name: Publicar reporte de cobertura como artefacto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: |
+            backend/coverage.out
+            backend/coverage-summary.txt
+          retention-days: 7
+
+  frontend:
+    name: Frontend React (lint y compilacion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependencias limpias
+        run: npm ci
+
+      - name: Verificar lint con ESLint
+        run: npm run lint
+
+      - name: Compilar frontend para desarrollo local
+        run: npm run build
+
+      - name: Verificar compilacion con ruta relativa de proxy
+        env:
+          VITE_BACKEND_URL: /api
+        run: npm run build
