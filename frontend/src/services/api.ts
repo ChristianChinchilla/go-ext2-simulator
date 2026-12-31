@@ -5,7 +5,8 @@ import type {
   SessionApiResponse,
 } from '../types/extreamfs';
 
-export const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
+const rawBackendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
+export const BACKEND_URL = rawBackendUrl.replace(/\/+$/, '');
 export const SESSION_STORAGE_KEY = 'extreamfs_session_id';
 
 export async function checkHealth(): Promise<boolean> {
