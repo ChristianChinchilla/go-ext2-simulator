@@ -511,6 +511,8 @@ const App: React.FC = () => {
               isConnected={isConnected}
               isLoadingDisks={isLoadingDisks}
               isLoadingReports={isLoadingReports}
+              disksError={disksError}
+              reportsError={reportsError}
               onNavigate={setActiveSection}
               onSelectReport={handleSelectReportFromDashboard}
             />
@@ -542,6 +544,7 @@ const App: React.FC = () => {
               onRefresh={() => void fetchDisks()}
               onDismissActionError={() => setDiskActionError(null)}
               onToggleMount={(diskName, part) => void handlePartitionMountToggle(diskName, part)}
+              onNavigateTerminal={setActiveSection}
             />
           )}
 
