@@ -1,0 +1,15 @@
+# Demostracion basica de ExtreamFS
+# Flujo: creacion de disco virtual, particion primaria, montaje, formateo EXT2, usuarios y archivos
+
+mkdisk -size=4 -unit=M -fit=FF
+fdisk -size=2 -unit=M -diskName=VDIC-A -type=P -fit=FF -name=Sistema
+mount -diskName=VDIC-A -name=Sistema
+mounted
+mkfs -id=271A -type=full
+login -user=root -pass=123 -id=271A
+mkgrp -name=equipo
+mkusr -user=ana -pass=demo2026 -grp=equipo
+mkdir -path=/docs/notas -p
+mkfile -path=/docs/notas/guia.txt -size=48
+cat -file1=/docs/notas/guia.txt
+logout
