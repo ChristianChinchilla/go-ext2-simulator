@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { ReportItem } from '../types/extreamfs';
 import { formatBytes } from '../types/extreamfs';
 import {
@@ -8,6 +8,7 @@ import {
   EyeIcon,
   FileTextIcon,
   RefreshIcon,
+  ShieldCheckIcon,
 } from './Icons';
 
 interface ReportsViewProps {
@@ -25,6 +26,8 @@ interface ReportsViewProps {
   onCloseReport: () => void;
 }
 
+type FormatFilter = 'all' | 'html' | 'txt';
+
 export const ReportsView: React.FC<ReportsViewProps> = ({
   reports,
   isLoadingList,
@@ -39,12 +42,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onDownloadReport,
   onCloseReport,
 }) => {
+  const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
+
+  const htmlCount = reports.filter((r) => r.format === 'html').length;
+  const txtCount = reports.filter((r) => r.format !== 'html').length;
+
+  const filteredReports = reports.filter((report) => {
+    if (formatFilter === 'html') return report.format === 'html';
+    if (formatFilter === 'txt') return report.format !== 'html';
+    return true;
+  });
+
   return (
     <div className="reports-layout">
-      <section className="card" aria-label="Listado de reportes">
+      {/* Panel izquierdo: listado y filtros */}
+      <section className="card reports-sidebar-card" aria-label="Listado de reportes">
         <div className="card-header">
           <div className="card-title-group">
-            <FileTextIcon size={18} />
+            <FileTextIcon size={17} />
             <h2 className="card-title">Reportes</h2>
             <span className="badge badge-neutral">{reports.length}</span>
           </div>
@@ -61,7 +76,37 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </div>
 
-        <div className="card-body section-stack">
+        <div className="reports-filter-bar" role="tablist" aria-label="Filtrar por formato">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={formatFilter === 'all'}
+            className={`filter-chip ${formatFilter === 'all' ? 'active' : ''}`}
+            onClick={() => setFormatFilter('all')}
+          >
+            Todos ({reports.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={formatFilter === 'html'}
+            className={`filter-chip ${formatFilter === 'html' ? 'active' : ''}`}
+            onClick={() => setFormatFilter('html')}
+          >
+            HTML ({htmlCount})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={formatFilter === 'txt'}
+            className={`filter-chip ${formatFilter === 'txt' ? 'active' : ''}`}
+            onClick={() => setFormatFilter('txt')}
+          >
+            TXT ({txtCount})
+          </button>
+        </div>
+
+        <div className="reports-list-scroll">
           {reportsError && (
             <div className="alert alert-danger" role="alert">
               <div className="alert-content">
@@ -82,67 +127,103 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
               <p className="empty-state-title">No hay reportes generados en esta sesion</p>
               <p className="empty-state-text">
-                Ejecuta el comando rep para visualizar reportes HTML o TXT aqui.
+                Ejecuta el comando rep desde la terminal para generar reportes HTML o TXT.
+              </p>
+            </div>
+          ) : filteredReports.length === 0 ? (
+            <div className="empty-state">
+              <p className="empty-state-title">Sin coincidencias</p>
+              <p className="empty-state-text">
+                No existen reportes con el formato seleccionado en esta sesion.
               </p>
             </div>
           ) : (
-            reports.map((report) => {
-              const isSelected = selectedReport?.id === report.id;
-              return (
-                <div key={report.id} className="card">
-                  <div className="card-body section-stack">
-                    <div className="card-title-group">
-                      <strong>{report.name}</strong>
-                      <span className="badge badge-primary">{report.type.toUpperCase()}</span>
-                      <span className="badge badge-neutral">{report.format.toUpperCase()}</span>
+            <ul className="reports-item-list">
+              {filteredReports.map((report) => {
+                const isSelected = selectedReport?.id === report.id;
+                return (
+                  <li
+                    key={report.id}
+                    className={`report-list-item ${isSelected ? 'selected' : ''}`}
+                  >
+                    <div className="report-list-top">
+                      <code className="report-list-name">{report.name}</code>
+                      <span className="mono-muted">{formatBytes(report.sizeBytes)}</span>
                     </div>
-                    <span className="card-subtitle">{formatBytes(report.sizeBytes)}</span>
-                    <div className="card-actions">
+
+                    <div className="report-list-meta">
+                      <span className="badge badge-primary">{report.type.toUpperCase()}</span>
+                      <span
+                        className={`badge ${
+                          report.format === 'html' ? 'badge-info' : 'badge-neutral'
+                        }`}
+                      >
+                        {report.format.toUpperCase()}
+                      </span>
+                    </div>
+
+                    <div className="report-list-actions">
                       <button
                         type="button"
-                        className="btn btn-primary btn-sm"
+                        className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
                         onClick={() => onViewReport(report)}
                         disabled={isLoadingContent && isSelected}
                       >
                         <EyeIcon size={14} />
-                        <span>Ver</span>
+                        <span>{isSelected ? 'Viendo' : 'Ver'}</span>
                       </button>
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
+                        className="btn btn-ghost btn-sm"
                         onClick={() => onDownloadReport(report)}
                       >
                         <DownloadIcon size={14} />
                         <span>Descargar</span>
                       </button>
                     </div>
-                  </div>
-                </div>
-              );
-            })
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </div>
       </section>
 
-      <section className="card" aria-label="Visor de contenido del reporte">
+      {/* Panel derecho: visor seguro */}
+      <section className="card reports-viewer-card" aria-label="Visor de contenido del reporte">
         {!selectedReport ? (
-          <div className="empty-state">
+          <div className="empty-state viewer-empty-state">
             <div className="empty-state-icon">
               <EyeIcon size={20} />
             </div>
             <p className="empty-state-title">Visor de reportes</p>
             <p className="empty-state-text">
-              Selecciona un reporte de la lista para visualizarlo de forma segura.
+              Selecciona un reporte de la lista para inspeccionar su contenido HTML aislado o texto plano.
             </p>
           </div>
         ) : (
           <>
             <div className="card-header">
               <div className="card-title-group">
-                <h2 className="card-title">{selectedReport.name}</h2>
-                <span className="badge badge-primary">{selectedReport.type.toUpperCase()}</span>
-                <span className="badge badge-neutral">{selectedReport.format.toUpperCase()}</span>
+                <code className="mono-strong">{selectedReport.name}</code>
+                <span className="badge badge-primary">
+                  {selectedReport.type.toUpperCase()}
+                </span>
+                <span
+                  className={`badge ${
+                    selectedReport.format === 'html' ? 'badge-info' : 'badge-neutral'
+                  }`}
+                >
+                  {selectedReport.format.toUpperCase()}
+                </span>
+                {selectedReport.format === 'html' && (
+                  <span className="badge badge-success">
+                    <ShieldCheckIcon size={12} />
+                    <span>Aislado (sandbox)</span>
+                  </span>
+                )}
               </div>
+
               <div className="card-actions">
                 <button
                   type="button"
@@ -163,29 +244,31 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             </div>
 
-            {isLoadingContent ? (
-              <div className="empty-state">
-                <p className="empty-state-title">Cargando contenido del reporte...</p>
-              </div>
-            ) : contentError ? (
-              <div className="card-body">
-                <div className="alert alert-danger" role="alert">
-                  <div className="alert-content">
-                    <AlertCircleIcon size={16} className="alert-icon" />
-                    <span>{contentError}</span>
+            <div className="report-viewer-body">
+              {isLoadingContent ? (
+                <div className="empty-state viewer-empty-state">
+                  <p className="empty-state-title">Cargando contenido del reporte...</p>
+                </div>
+              ) : contentError ? (
+                <div className="card-body">
+                  <div className="alert alert-danger" role="alert">
+                    <div className="alert-content">
+                      <AlertCircleIcon size={16} className="alert-icon" />
+                      <span>{contentError}</span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ) : selectedReport.format === 'html' ? (
-              <iframe
-                title={`Reporte ${selectedReport.name}`}
-                sandbox=""
-                srcDoc={reportContent}
-                className="report-iframe"
-              />
-            ) : (
-              <pre className="report-text-viewer">{reportContent}</pre>
-            )}
+              ) : selectedReport.format === 'html' ? (
+                <iframe
+                  title={`Reporte ${selectedReport.name}`}
+                  sandbox=""
+                  srcDoc={reportContent}
+                  className="report-iframe"
+                />
+              ) : (
+                <pre className="report-text-viewer">{reportContent}</pre>
+              )}
+            </div>
           </>
         )}
       </section>

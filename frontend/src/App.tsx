@@ -31,6 +31,8 @@ import { TerminalView } from './components/TerminalView';
 import { DisksView } from './components/DisksView';
 import { ReportsView } from './components/ReportsView';
 
+let nextOutputSequence = 0;
+
 const App: React.FC = () => {
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -56,7 +58,6 @@ const App: React.FC = () => {
   const [diskActionError, setDiskActionError] = useState<string | null>(null);
   const [diskActionKey, setDiskActionKey] = useState<string | null>(null);
 
-  const outputIdRef = useRef(0);
   const sessionIdRef = useRef<string | null>(
     typeof window !== 'undefined' ? window.sessionStorage.getItem(SESSION_STORAGE_KEY) : null
   );
@@ -73,12 +74,13 @@ const App: React.FC = () => {
   }, []);
 
   const addToOutput = useCallback((command: string, result: string, isError: boolean = false) => {
-    outputIdRef.current += 1;
+    nextOutputSequence += 1;
+    const entryId = `out-${nextOutputSequence}`;
     const timestamp = new Date().toLocaleTimeString();
     setOutput((prev) => [
       ...prev,
       {
-        id: `out-${outputIdRef.current}`,
+        id: entryId,
         command,
         output: result,
         timestamp,
