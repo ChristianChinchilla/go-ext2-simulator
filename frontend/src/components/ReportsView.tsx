@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { ReportItem } from '../types/extreamfs';
 import { formatBytes } from '../types/extreamfs';
 import {
@@ -9,6 +9,8 @@ import {
   FileTextIcon,
   RefreshIcon,
   ShieldCheckIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
 } from './Icons';
 
 interface ReportsViewProps {
@@ -28,6 +30,25 @@ interface ReportsViewProps {
 
 type FormatFilter = 'all' | 'html' | 'txt';
 
+const MIN_ZOOM = 55;
+const MAX_ZOOM = 160;
+const ZOOM_STEP = 15;
+
+// Inyecta solo CSS puro dentro del srcDoc para ocultar botones JS no operativos en sandbox
+// y aplicar zoom seguro sin habilitar allow-scripts ni allow-same-origin.
+const buildSandboxedReportHtml = (rawHtml: string, zoomPercent: number): string => {
+  if (!rawHtml) return '';
+  const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoomPercent));
+  const scale = (clamped / 100).toFixed(2);
+  const styleBlock = `<style data-extreamfs-sandbox="true">.tree-controls{display:none!important;}body{zoom:${scale};}</style>`;
+
+  const headCloseIdx = rawHtml.search(/<\/head>/i);
+  if (headCloseIdx !== -1) {
+    return `${rawHtml.slice(0, headCloseIdx)}${styleBlock}${rawHtml.slice(headCloseIdx)}`;
+  }
+  return `${styleBlock}${rawHtml}`;
+};
+
 export const ReportsView: React.FC<ReportsViewProps> = ({
   reports,
   isLoadingList,
@@ -43,6 +64,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onCloseReport,
 }) => {
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
+  const [resetCounter, setResetCounter] = useState<number>(0);
 
   const htmlCount = reports.filter((r) => r.format === 'html').length;
   const txtCount = reports.filter((r) => r.format !== 'html').length;
@@ -52,6 +75,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (formatFilter === 'txt') return report.format !== 'html';
     return true;
   });
+
+  const handleSelectReport = (report: ReportItem) => {
+    setZoomPercent(100);
+    setResetCounter((prev) => prev + 1);
+    onViewReport(report);
+  };
+
+  const handleZoomOut = () => {
+    setZoomPercent((prev) => Math.max(MIN_ZOOM, prev - ZOOM_STEP));
+  };
+
+  const handleZoomIn = () => {
+    setZoomPercent((prev) => Math.min(MAX_ZOOM, prev + ZOOM_STEP));
+  };
+
+  const handleResetView = () => {
+    setZoomPercent(100);
+    setResetCounter((prev) => prev + 1);
+  };
+
+  const sandboxedHtml = useMemo(() => {
+    if (!selectedReport || selectedReport.format !== 'html') return '';
+    return buildSandboxedReportHtml(reportContent, zoomPercent);
+  }, [reportContent, selectedReport, zoomPercent]);
 
   return (
     <div className="reports-layout">
@@ -166,7 +213,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <button
                         type="button"
                         className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                        onClick={() => onViewReport(report)}
+                        onClick={() => handleSelectReport(report)}
                         disabled={isLoadingContent && isSelected}
                       >
                         <EyeIcon size={14} />
@@ -203,7 +250,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         ) : (
           <>
-            <div className="card-header">
+            <div className="card-header viewer-toolbar">
               <div className="card-title-group">
                 <code className="mono-strong">{selectedReport.name}</code>
                 <span className="badge badge-primary">
@@ -224,7 +271,44 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 )}
               </div>
 
-              <div className="card-actions">
+              <div className="card-actions viewer-actions-wrap">
+                {selectedReport.format === 'html' && (
+                  <div className="viewer-zoom-controls" aria-label="Controles seguros de visualizacion">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleZoomOut}
+                      disabled={zoomPercent <= MIN_ZOOM || isLoadingContent}
+                      aria-label="Reducir zoom"
+                      title="Reducir zoom"
+                    >
+                      <ZoomOutIcon size={14} />
+                    </button>
+                    <span className="zoom-readout" data-testid="report-zoom-value">
+                      {zoomPercent}%
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleZoomIn}
+                      disabled={zoomPercent >= MAX_ZOOM || isLoadingContent}
+                      aria-label="Aumentar zoom"
+                      title="Aumentar zoom"
+                    >
+                      <ZoomInIcon size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleResetView}
+                      disabled={isLoadingContent}
+                      title="Restablecer zoom y posicion inicial"
+                    >
+                      Restablecer
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -260,9 +344,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
               ) : selectedReport.format === 'html' ? (
                 <iframe
+                  key={`${selectedReport.id}-${resetCounter}`}
                   title={`Reporte ${selectedReport.name}`}
                   sandbox=""
-                  srcDoc={reportContent}
+                  srcDoc={sandboxedHtml}
                   className="report-iframe"
                 />
               ) : (

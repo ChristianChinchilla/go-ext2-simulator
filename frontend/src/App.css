@@ -1623,6 +1623,32 @@
   background-color: var(--bg-canvas);
 }
 
+.viewer-toolbar {
+  flex-wrap: wrap;
+}
+
+.viewer-actions-wrap {
+  flex-wrap: wrap;
+}
+
+.viewer-zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding-right: 0.45rem;
+  margin-right: 0.15rem;
+  border-right: 1px solid var(--border-default);
+}
+
+.zoom-readout {
+  min-width: 44px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
 .viewer-empty-state {
   flex: 1;
   height: 100%;
