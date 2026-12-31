@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,9 +21,14 @@ import (
 )
 
 const (
+	envServerHost              = "SERVER_HOST"
+	envServerPort              = "SERVER_PORT"
+	envPortFallback            = "PORT"
 	envAllowedOrigins          = "ALLOWED_ORIGINS"
 	envMaxRequestBodyBytes     = "MAX_REQUEST_BODY_BYTES"
 	headerSessionID            = "X-Session-ID"
+	defaultServerHost          = "127.0.0.1"
+	defaultServerPort          = "8080"
 	defaultMaxRequestBodyBytes = int64(64 * 1024)
 	maxAllowedRequestBodyBytes = int64(1024 * 1024)
 )
@@ -77,7 +83,7 @@ type httpServerApp struct {
 func main() {
 	//flag para determinar si ejecutar en modo servidor HTTP o CLI
 	serverMode := flag.Bool("server", false, "Ejecutar en modo servidor HTTP")
-	port := flag.String("port", "8080", "Puerto para el servidor HTTP")
+	port := flag.String("port", "", "Puerto para el servidor HTTP (por defecto SERVER_PORT/PORT o 8080)")
 	flag.Parse()
 
 	if *serverMode {
@@ -109,8 +115,31 @@ func newHTTPMux() *http.ServeMux {
 	return newHTTPMuxWithManager(wm)
 }
 
-// servidor HTTP para el frontend (vinculado exclusivamente a localhost)
-func startHTTPServer(port string) {
+// obtiene la direccion de escucha desde SERVER_HOST manteniendo 127.0.0.1 como valor predeterminado
+func resolveServerHost() string {
+	host := strings.TrimSpace(os.Getenv(envServerHost))
+	if host == "" {
+		return defaultServerHost
+	}
+	return host
+}
+
+// obtiene el puerto de escucha priorizando el flag CLI, luego SERVER_PORT, PORT y 8080 por defecto
+func resolveServerPort(flagPort string) string {
+	if p := strings.TrimSpace(flagPort); p != "" {
+		return p
+	}
+	if p := strings.TrimSpace(os.Getenv(envServerPort)); p != "" {
+		return p
+	}
+	if p := strings.TrimSpace(os.Getenv(envPortFallback)); p != "" {
+		return p
+	}
+	return defaultServerPort
+}
+
+// servidor HTTP para el frontend (127.0.0.1 por defecto fuera de contenedores)
+func startHTTPServer(flagPort string) {
 	cfg := loadWorkspaceManagerConfigFromEnv()
 	wm, err := NewWorkspaceManager(cfg)
 	if err != nil {
@@ -121,7 +150,9 @@ func startHTTPServer(port string) {
 	defer close(stopReaper)
 	wm.StartReaper(stopReaper)
 
-	addr := "127.0.0.1:" + port
+	host := resolveServerHost()
+	port := resolveServerPort(flagPort)
+	addr := net.JoinHostPort(host, port)
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           newHTTPMuxWithManager(wm),
@@ -131,7 +162,7 @@ func startHTTPServer(port string) {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	fmt.Printf("Servidor ExtreamFS iniciado en http://localhost:%s\n", port)
+	fmt.Printf("Servidor ExtreamFS iniciado en http://%s\n", addr)
 	fmt.Printf("Origenes CORS permitidos: %s\n", strings.Join(getAllowedOrigins(), ", "))
 	fmt.Printf("Limites de sesiones: max=%d, discos=%d, almacenamiento=%d bytes, ttl=%s\n",
 		cfg.MaxActiveSessions, cfg.MaxDisksPerSession, cfg.MaxStorageBytes, cfg.SessionTTL)

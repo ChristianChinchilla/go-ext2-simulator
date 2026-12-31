@@ -944,3 +944,28 @@ func TestHTTPUnmountRespectsActiveSessionAndWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("sesion B debio seguir operativa tras unmount en sesion A: %+v", resp)
 	}
 }
+
+func TestServerListenConfigDefaultsToLocalhostAndSupportsEnv(t *testing.T) {
+	t.Setenv(envServerHost, "")
+	t.Setenv(envServerPort, "")
+	t.Setenv(envPortFallback, "")
+
+	if host := resolveServerHost(); host != "127.0.0.1" {
+		t.Fatalf("host predeterminado esperado 127.0.0.1, obtenido %q", host)
+	}
+	if port := resolveServerPort(""); port != "8080" {
+		t.Fatalf("puerto predeterminado esperado 8080, obtenido %q", port)
+	}
+
+	t.Setenv(envServerHost, "0.0.0.0")
+	t.Setenv(envServerPort, "9090")
+	if host := resolveServerHost(); host != "0.0.0.0" {
+		t.Fatalf("SERVER_HOST esperado 0.0.0.0, obtenido %q", host)
+	}
+	if port := resolveServerPort(""); port != "9090" {
+		t.Fatalf("SERVER_PORT esperado 9090, obtenido %q", port)
+	}
+	if port := resolveServerPort("7070"); port != "7070" {
+		t.Fatalf("el flag -port debe tener prioridad sobre variables de entorno, obtenido %q", port)
+	}
+}
